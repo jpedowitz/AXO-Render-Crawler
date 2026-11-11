@@ -1,6 +1,11 @@
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from './config.js';
+import { perplexityAsk } from './perplexity.js';
+
+// Same model the presence panel uses. gemini-2.5-flash was shut down in
+// June 2026, so this call was silently failing on every run.
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
 
 export type EngineResult = {
   engine: string;
@@ -55,22 +60,21 @@ async function callOpenAI(prompt: string) {
 }
 
 async function callPerplexity(prompt: string) {
-  const resp = await fetch('https://api.perplexity.ai/chat/completions', {
-    method: 'POST', headers: { Authorization: `Bearer ${config.perplexityApiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'sonar', max_tokens: 1600, temperature: 0, messages: [{ role: 'user', content: prompt }] })
-  });
-  const json = await resp.json();
-  return parseJson(json.choices?.[0]?.message?.content || '{}');
+  // Agent API (Sonar chat-completions retired 27 Sep 2026). Throws on error,
+  // so withTimer marks the engine ok:false instead of returning {}.
+  const { text } = await perplexityAsk({ input: prompt, maxOutputTokens: 1600, webSearch: false });
+  return parseJson(text);
 }
 
 async function callGemini(prompt: string) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${config.geminiApiKey}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${config.geminiApiKey}`;
   const resp = await fetch(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 8192, temperature: 0 } })
   });
-  const json = await resp.json();
-  const raw = json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+  const json: any = await resp.json();
+  if (!resp.ok || json.error) throw new Error(`Gemini API error: ${json.error?.message || resp.status}`);
+  const raw = json.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '{}';
   return parseJson(raw);
 }
 

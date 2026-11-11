@@ -548,6 +548,13 @@ img { max-width: 100%; }
   .meth-q__eng--gpt { background: rgba(25,195,125,0.15); color: #066B3E; }
   .meth-q__eng--prp { background: rgba(70,197,230,0.18); color: var(--tpg-blue-dark); }
   .meth-q__eng--gem { background: rgba(171,207,55,0.2); color: var(--tpg-lime-dark); }
+  .meth-q { grid-template-columns: 32px 1fr auto; }
+  .meth-q__eng--cited { background: rgba(14,107,62,0.16); color: #0E6B3E; }
+  .meth-q__eng--named { background: rgba(212,165,24,0.20); color: #7A5A00; }
+  .meth-q__eng--absent { background: var(--axo-surface-3); color: var(--axo-ink-4); }
+  .meth-q__eng--failed { background: transparent; color: var(--axo-ink-4); text-decoration: line-through; border: 1px dashed var(--axo-surface-3); }
+  .meth-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--axo-ink-3); margin: 0 0 18px; }
+  .meth-legend span { display: inline-flex; align-items: center; gap: 6px; }
 
   /* Two-column prose */
   .two-col { column-count: 2; column-gap: 40px; max-width: 780px; margin-bottom: 28px; }
@@ -1374,8 +1381,9 @@ img { max-width: 100%; }
     <!-- ══════ CHAPTER 04 · LLM ENGINE COVERAGE ══════ -->
     <section class="chapter" id="c-llm">
       <div class="chap__mark">Chapter 04 · LLM engine coverage</div>
-      <h1 class="chap__h">Four engines. Four different pictures of you.</h1>
-      <p class="chap__lede">We ran the same 100 buyer queries through <strong>Claude, ChatGPT, Perplexity, and Gemini</strong>. Each engine has different training data, different freshness signals, different retrieval biases. Your AXO score varies by <strong id="llmSpread">—</strong> points across them. The spread reveals where to invest next.</p>
+      <h1 class="chap__h" id="llmTitle">Four engines. Four different pictures of you.</h1>
+      <p class="chap__lede">We ran the same 100 buyer queries through <strong id="llmEngineList">Claude, ChatGPT, Perplexity, and Gemini</strong>. Each engine has different training data, different freshness signals, different retrieval biases. Your AXO score varies by <strong id="llmSpread">—</strong> points across them. The spread reveals where to invest next.</p>
+      <p class="chap__lede" id="llmUnscoredNote" style="display:none;"></p>
 
       <!-- Engine summary cards -->
       <div class="llm-grid" id="llmGrid" style="display:grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 24px 0 28px;"></div>
@@ -1436,56 +1444,23 @@ img { max-width: 100%; }
     <!-- ══════ CHAPTER 06 · CONTENT OPPORTUNITIES ══════ -->
     <section class="chapter" id="c-m5">
       <div class="chap__mark">Chapter 06 · Content opportunities</div>
-      <h1 class="chap__h">Four pieces. In order. Start this quarter.</h1>
-      <p class="chap__lede">Every recommendation below is earned by a specific query gap from Chapters 01–05. No "publish more content." No content-for-content's-sake. This is the list.</p>
+      <h1 class="chap__h" id="ch6Title">Four pieces. In order. Start this quarter.</h1>
+      <p class="chap__lede">Every recommendation below comes from the crawl analysis and the query gaps in Chapters 01–05. No "publish more content." No content-for-content's-sake. This is the list.</p>
 
-      <div style="max-width: 780px;">
-        <div class="opp">
-          <div class="opp__n">01</div>
-          <div>
-            <div class="opp__type">Comparison page</div>
-            <div class="opp__ttl" data-n="ch6Opp1">Content opportunity loading…</div>
-            <div class="opp__meta"><span>⏱ Medium effort</span><span>⌁ High impact</span><span>+14 queries</span><span>6 weeks</span></div>
-          </div>
-        </div>
-        <div class="opp">
-          <div class="opp__n">02</div>
-          <div>
-            <div class="opp__type">Authority piece</div>
-            <div class="opp__ttl" id="ch6Opp2">Authority content loading…</div>
-            <div class="opp__meta"><span>⏱ High effort</span><span>⌁ High impact</span><span>+22 queries</span><span>8 weeks</span></div>
-          </div>
-        </div>
-        <div class="opp">
-          <div class="opp__n">03</div>
-          <div>
-            <div class="opp__type">Case study</div>
-            <div class="opp__ttl" data-n="ch6Opp3">Content opportunity loading…</div>
-            <div class="opp__meta"><span>⏱ Low effort</span><span>⌁ Medium impact</span><span>+8 queries</span><span>3 weeks</span></div>
-          </div>
-        </div>
-        <div class="opp">
-          <div class="opp__n">04</div>
-          <div>
-            <div class="opp__type">Topic hub</div>
-            <div class="opp__ttl" data-n="ch6Opp4">Content opportunity loading…</div>
-            <div class="opp__meta"><span>⏱ Medium effort</span><span>⌁ High impact</span><span>+18 queries</span><span>10 weeks</span></div>
-          </div>
-        </div>
-      </div>
+      <div style="max-width: 780px;" id="ch6Opps"></div>
 
-      <p style="margin-top: 28px;">Each of the four above is earned by a query gap surfaced in the diagnostic. This is not a wishlist. Execute in order for maximum AEO lift this quarter.</p>
+      <p style="margin-top: 28px;">Each item above is tied to a gap surfaced in the diagnostic. This is not a wishlist. Execute in order.</p>
 
       <div class="sowhat">
-        <div class="sowhat__txt">Start with the comparison page. Lowest effort, fastest indexing in AI, unlocks the compare-stage cavern from Chapter 02. <em>Ship by end of quarter.</em></div>
+        <div class="sowhat__txt" id="ch6Sowhat">Start with item 01. <em>Ship by end of quarter.</em></div>
       </div>
     </section>
 
     <!-- ══════ CHAPTER 07 · CLUSTERS ══════ -->
     <section class="chapter" id="c-m6">
-      <div class="chap__mark">Chapter 07 · Topic clusters</div>
-      <h1 class="chap__h">Your pillars are strong. Your flanks are weak.</h1>
-      <p class="chap__lede" id="ch7Lede">Topical pillars emerged from the crawl. The strongest clusters are carrying your AEO score. The weaker ones need reinforcement — and they sit directly on high-intent query paths. Your <strong>100-page AXO roadmap</strong> is allocated across clusters by inverse strength: weaker clusters get a larger share. <strong>Expand any cluster</strong> to see its allocation and the top recommended pages.</p>
+      <div class="chap__mark">Chapter 07 · Persona clusters</div>
+      <h1 class="chap__h" id="ch7Title">Where to put the next 100 pages.</h1>
+      <p class="chap__lede" id="ch7Lede">Each cluster is one buyer persona and the questions we tested for it, scored on how often AI found and cited you. Your <strong>100-page AXO roadmap</strong> is allocated across them by inverse strength: weaker clusters get a larger share. <strong>Expand any cluster</strong> to see its allocation and the top recommended pages.</p>
 
       <!-- 100-page allocation bar -->
       <div class="cluster-alloc" onclick="(function(){var a=document.querySelectorAll('.cluster-item');a.forEach(function(el){el.classList.toggle('on',true)});})()" title="Expand all clusters">
@@ -1499,7 +1474,7 @@ img { max-width: 100%; }
 
       <div class="dblock">
         <div class="dblock__hd">
-          <div class="dblock__ttl">Cluster strength · crawl-derived</div>
+          <div class="dblock__ttl">Cluster strength · measured AI presence per persona</div>
           <div class="dblock__meta">Click a cluster to expand full detail</div>
         </div>
         <div id="clusterAcc" class="cluster-acc"></div>
@@ -1510,7 +1485,7 @@ img { max-width: 100%; }
 
       <div class="pull">
         <div class="pull__q" id="ch7PullQuote">The strongest clusters carry your score. <em>The weaker ones are where competitors walk in.</em></div>
-        <div class="pull__src">Cluster health · Module 06</div>
+        <div class="pull__src">Persona clusters · Module 06</div>
       </div>
 
       <div class="sowhat">
@@ -1522,12 +1497,12 @@ img { max-width: 100%; }
     <section class="chapter" id="c-m7">
       <div class="chap__mark">Chapter 08 · Competitor deep analysis</div>
       <h1 class="chap__h">A full crawl of every rival, scored on the same rubric.</h1>
-      <p class="chap__lede">Each of the five competitors above was crawled at full depth — between 540 and 8,400 pages — and scored on the same 100 queries. This is the unvarnished comparison.</p></p>
+      <p class="chap__lede" id="ch8Lede">Each competitor above was crawled and scored on the same 100 queries. This is the unvarnished comparison.</p>
 
       <div class="dblock">
         <div class="dblock__hd">
           <div class="dblock__ttl">Apples-to-apples · same rubric, same engines</div>
-          <div class="dblock__meta">full crawl · all engines · same rubric</div>
+          <div class="dblock__meta" id="ch8Meta">same rubric · same engines</div>
         </div>
         <div id="cmpDeep"></div>
       </div>
@@ -1719,7 +1694,7 @@ const CHAPTERS = [
   { id: 'c-llm',  num: '04', label: 'LLM engine coverage', score: '4 engines' },
   { id: 'c-m4',   num: '05', label: 'Competitive map', score: '' },
   { id: 'c-m5',   num: '06', label: 'Content opportunities', score: '' },
-  { id: 'c-m6',   num: '07', label: 'Topic clusters', score: '6' },
+  { id: 'c-m6',   num: '07', label: 'Persona clusters', score: '6' },
   { id: 'c-m7',   num: '08', label: 'Competitor deep', score: '5' },
   { id: 'c-m8',   num: '09', label: 'Conversion & revenue', score: '52' },
   { id: 'c-recs', num: '→',  label: 'What to do next', score: '4 actions' },
@@ -1997,16 +1972,12 @@ function startDiagnostic() {
         // once on the full site, so cluster-level breakdown is whole-site analysis.
         // Showing artificial offsets per persona would misrepresent the data.
         const clamp = (v, lo=5, hi=100) => Math.min(hi, Math.max(lo, Math.round(v)));
-        const baseC = byEngine.claude     || clusterScore;
-        const baseO = byEngine.openai     || clusterScore;
-        const baseP = byEngine.perplexity || clusterScore;
-        const baseG = byEngine.gemini     || clusterScore;
-        const llmScores = {
-          claude:     clamp(baseC),
-          openai:     clamp(baseO),
-          perplexity: clamp(baseP),
-          gemini:     clamp(baseG)
-        };
+        // An engine with no score stays absent (renders "not scored"). The old
+        // `|| clusterScore` turned a missing or 0 engine into the cluster score.
+        const llmScores = {};
+        ['claude','openai','perplexity','gemini'].forEach(k => {
+          if (typeof byEngine[k] === 'number') llmScores[k] = clamp(byEngine[k], 0, 100);
+        });
         return {
           name: String(persona),
           fullName: String(persona).substring(0, 120),
@@ -2472,6 +2443,10 @@ function applyReportToG(report) {
   G._byEngine   = (pres && pres.byEngine) || snap.aeoScoreByEngine || {};
   G._engineModes= (pres && pres.engineModes) || snap.engineModes || {};
   G._enginesUsed= snap.enginesUsed || Object.keys(G._byEngine);
+  // Engines whose calls failed (retired API, bad key, quota) are reported as
+  // "not scored" with the reason, and excluded from every comparison.
+  G._engineStatus    = snap.engineStatus || (pres && pres.engineStatus) || {};
+  G._enginesUnscored = snap.enginesUnscored || (pres && pres.enginesUnscored) || [];
   G._knowledgeScore = pres ? pres.knowledgeScore : null;
   G._citationScore  = pres ? pres.citationScore : null;
   G._retrievalCoverage = pres ? pres.retrievalCoverage : null;
@@ -2559,7 +2534,7 @@ function applyReportToG(report) {
       return {
         name: p.persona,
         context: stageLabel + ' · ' + p.queries + ' queries tested',
-        question: topGap ? String(topGap).replace(/^["']|["']$/g, '').substring(0, 110)
+        question: topGap ? clipText(String(topGap).replace(/^["']|["']$/g, ''), 120)
                          : ('What is the best option for ' + p.persona + '?'),
         score: p.score,
         cited: p.score >= 70
@@ -2596,6 +2571,7 @@ function applyReportToG(report) {
 
   // Real query audit for the appendix (engines that actually ran)
   G._queryAudit = report.queryAudit || [];
+  G._questions  = report.questions || [];   // the exact questions sent to the engines
   G.queries = (report.queries || []).map(q => ({ ...q,
     engines: G._enginesUsed
   }));
@@ -2840,36 +2816,55 @@ function deriveCompanyName(site) {
   return root.charAt(0).toUpperCase() + root.slice(1);
 }
 
+// Shorten at a word boundary with an ellipsis. Never cuts mid-word.
+function clipText(text, max) {
+  const t = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const sp = cut.lastIndexOf(' ');
+  return (sp > max * 0.5 ? cut.slice(0, sp) : cut).replace(/[\s.,;:–—-]+$/, '') + '…';
+}
+const escHtml = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
 function renderWhiteSpace() {
   const el = document.getElementById('whiteSpaceOpps');
   if (!el) return;
-  let ws = G._whiteSpace;
-  // Fallback: build from _quickWins or cluster gap titles
-  if (!ws || !ws.length) {
-    const qw = (G._quickWins || []).slice(0, 3);
-    if (qw.length) {
-      ws = qw.map((w, i) => ({
-        label: String(w).split('—')[0].trim().substring(0, 60),
-        quote: String(w).split('—')[0].trim().substring(0, 50),
-        effort: ['High', 'Medium', 'Medium'][i],
-        impact: ['High', 'High', 'Medium'][i],
-        queries: [22, 18, 9][i]
-      }));
-    }
+  // REAL white space: questions where no scored engine named any competitor
+  // AND none cited you. Nobody owns these answers yet. Built from the query
+  // audit; the old version re-used the quick-wins list with fixed effort,
+  // impact, and query numbers (22 / 18 / 9) that were never measured.
+  const audit = (G._queryAudit || []).filter(o => o.ok !== false && o.scored !== false);
+  const qText = new Map((G._questions || []).map(q => [q.id + '|' + q.stage, q.q]));
+  const byQ = new Map();
+  audit.forEach(o => {
+    const k = o.id + '|' + o.stage;
+    const cur = byQ.get(k) || { id: o.id, stage: o.stage, engines: 0, comp: 0, cited: 0, named: 0 };
+    cur.engines++;
+    if ((o.competitorsNamed || []).length) cur.comp++;
+    if (o.brandCited) cur.cited++;
+    if (o.brandPresent) cur.named++;
+    byQ.set(k, cur);
+  });
+  const stageRank = { compare: 0, consider: 1, aware: 2, decide: 3, unaware: 4 };
+  const open = [...byQ.entries()]
+    .map(([k, v]) => ({ ...v, q: qText.get(k) }))
+    .filter(v => v.q && v.engines >= 2 && v.comp === 0 && v.cited === 0)
+    .sort((a, b) => (stageRank[a.stage] ?? 9) - (stageRank[b.stage] ?? 9) || a.named - b.named)
+    .slice(0, 3);
+  if (!open.length) {
+    el.innerHTML = '<p style="color:var(--axo-ink-3);font-size:14px;">No unclaimed question categories on this run: on every question we tested, an engine either cited you or named a competitor.</p>';
+    return;
   }
-  if (!ws || !ws.length) return;
-  const efforts = ['High', 'Medium', 'Medium'];
-  const impacts = ['High', 'High', 'Medium'];
-  const queries = [22, 18, 9];
-  el.innerHTML = ws.map((w, i) => {
-    return '<div class="opp">' +
+  const stageLbl = { unaware: 'Unaware', aware: 'Aware', compare: 'Compare', consider: 'Consider', decide: 'Decide' };
+  el.innerHTML = open.map((w, i) =>
+    '<div class="opp">' +
       '<div class="opp__n">0' + (i + 1) + '</div>' +
       '<div>' +
-      '<div class="opp__type">' + (w.label || String(w)).substring(0, 40) + '</div>' +
-      '<div class="opp__ttl">&ldquo;' + (w.quote || String(w)).replace(/^"|"$/g, '').substring(0, 70) + '&rdquo;</div>' +
-      '<div class="opp__meta"><span>⏱ ' + (w.effort || efforts[i]) + ' effort</span><span>⌁ ' + (w.impact || impacts[i]) + ' impact</span><span>+' + (w.queries || queries[i]) + ' queries</span></div>' +
-      '</div></div>';
-  }).join('');
+        '<div class="opp__type">' + (stageLbl[w.stage] || w.stage) + ' stage · ' + w.id + '</div>' +
+        '<div class="opp__ttl">&ldquo;' + escHtml(w.q) + '&rdquo;</div>' +
+        '<div class="opp__meta"><span>No competitor named by any of ' + w.engines + ' engines</span><span>You not cited</span></div>' +
+      '</div></div>'
+  ).join('');
 }
 
 function renderPersonaCards() {
@@ -2901,7 +2896,7 @@ function renderVocabGaps() {
     if (clusterGaps.length) gaps = clusterGaps;
   }
   if (!gaps || !gaps.length) return;
-  el.innerHTML = gaps.map(g => '<p><strong>&ldquo;' + String(g).substring(0, 80) + '&rdquo;</strong> Missing from this site. Buyers use this phrase when evaluating options in AI search.</p>').join('');
+  el.innerHTML = gaps.map(g => '<p><strong>&ldquo;' + escHtml(clipText(g, 110)) + '&rdquo;</strong> Missing from this site. Buyers use this phrase when evaluating options in AI search.</p>').join('');
 }
 
 function renderRecGrid() {
@@ -2913,28 +2908,51 @@ function renderRecGrid() {
   const classes = ['', '', 'rec-card--p1', 'rec-card--p2'];
   const weeks = ['6 weeks', '8 weeks', '10 weeks', '4 weeks'];
   grid.innerHTML = wins.slice(0, 4).map((win, i) => {
-    const parts = String(win).split(' — ');
-    const title = parts[0] || String(win).substring(0, 60);
-    const desc = parts[1] || String(win).substring(60, 160) || 'Execute this quarter to improve AEO readiness.';
+    // Only show a subtitle when the item actually has one ("Title — detail").
+    // The old fallback printed characters 60-160 of the title as a fake
+    // subtitle, which is why Chapter 10 repeated a cut-off copy of each line.
+    const parts = String(win).split(/\s+[—–]\s+|\s+-\s+(?=[A-Z])/);
+    const title = parts[0];
+    const desc = parts.length > 1 ? parts.slice(1).join(' — ') : '';
     return '<div class="rec-card ' + (classes[i] || '') + '">' +
       '<div class="rec-card__pri">' + priorities[i] + '</div>' +
       '<div class="rec-card__ttl">' + title + '</div>' +
-      '<div class="rec-card__desc">' + desc + '</div>' +
+      (desc ? '<div class="rec-card__desc">' + escHtml(desc) + '</div>' : '') +
       '<div class="rec-card__meta"><span>⏱ ' + weeks[i] + '</span><span>⌁ AEO lift</span></div>' +
       '</div>';
   }).join('');
-  // Populate ch6 content opportunity slots from quickWins
-  const ch6Slots = ['ch6Opp1', 'ch6Opp2', 'ch6Opp3', 'ch6Opp4'];
-  ch6Slots.forEach((id, i) => {
-    const el = document.getElementById(id);
-    if (el && wins[i]) {
-      el.textContent = String(wins[i]).split(' — ')[0];
-    }
-  });
-  // Also update data-n ch6 slots
-  document.querySelectorAll('[data-n^="ch6Opp"]').forEach((el, i) => {
-    if (wins[i]) el.textContent = String(wins[i]).split(' — ')[0];
-  });
+  renderContentOpps();
+}
+
+// Chapter 06. Built from the analysis' quick wins, de-duplicated, one card
+// per item. The old markup had four hardcoded cards ("Comparison page",
+// "Authority piece", ...) with fixed effort / impact / query / week values,
+// and a selector bug that wrote item 2 into both slot 02 and slot 03.
+function renderContentOpps() {
+  const el = document.getElementById('ch6Opps');
+  if (!el) return;
+  const seen = new Set();
+  const items = (G._quickWins || [])
+    .map(w => String(w).trim())
+    .filter(w => { const k = w.split(/\s+[—–]\s+/)[0].toLowerCase().trim(); if (!w || seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 4);
+  if (!items.length) { el.innerHTML = ''; return; }
+  const pri = ['P0 · This quarter', 'P0 · This quarter', 'P1 · Next half', 'P2 · Backlog'];
+  el.innerHTML = items.map((w, i) => {
+    const parts = w.split(/\s+[—–]\s+/);
+    return '<div class="opp">' +
+      '<div class="opp__n">0' + (i + 1) + '</div>' +
+      '<div>' +
+        '<div class="opp__type">' + pri[i] + '</div>' +
+        '<div class="opp__ttl">' + escHtml(parts[0]) + '</div>' +
+        (parts.length > 1 ? '<div class="opp__meta"><span>' + escHtml(parts.slice(1).join(' — ')) + '</span></div>' : '') +
+      '</div></div>';
+  }).join('');
+  const intro = document.getElementById('ch6Title');
+  if (intro) {
+    const words = ['', 'One piece.', 'Two pieces.', 'Three pieces.', 'Four pieces.'];
+    intro.textContent = (words[items.length] || 'The list.') + ' In order. Start this quarter.';
+  }
 }
 
 function renderNarrative() {
@@ -3224,9 +3242,16 @@ function renderAll() {
     execStats[1].innerHTML = comparePct + '<em>%</em>';
     execStats[2].innerHTML = citePct + '<em>%</em>';
     const sub3 = document.getElementById('execStatSub3');
-    if (sub3) sub3.textContent = G._retrievalCoverage != null
-      ? 'Live AI citation coverage (Perplexity, Gemini).'
-      : 'Citation-engine presence.';
+    if (sub3) {
+      const lbl = { claude: 'Claude', openai: 'ChatGPT', perplexity: 'Perplexity', gemini: 'Gemini' };
+      const unsc = new Set(G._enginesUnscored || []);
+      const live = Object.keys(G._engineModes || {})
+        .filter(k => G._engineModes[k] === 'retrieval' && !unsc.has(k) && typeof (G._byEngine || {})[k] === 'number')
+        .map(k => lbl[k] || k);
+      sub3.textContent = G._retrievalCoverage != null
+        ? 'Live AI citation coverage' + (live.length ? ' (' + live.join(', ') + ')' : '') + '.'
+        : 'Citation-engine presence.';
+    }
   }
   // Fix pull-quote template holdover — use a clean domain, not a full URL
   const cleanSite = String(G.site || '').replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '') || 'this site';
@@ -3347,23 +3372,59 @@ function renderLLM() {
   // Always use cluster-weighted average — each cluster has per-persona LLM variance
   // baked in during G.clusters construction. Using G._byEngine directly (a flat aggregate)
   // caused all four engine cards to show identical scores.
+  // An engine is SCORED only if it has a real number. Engines whose calls
+  // failed are excluded from the averages, spread, ranking, and every note,
+  // and shown as "not scored". Previously a dead API counted as 0/100 and the
+  // report told the reader that engine was their biggest gap.
+  const hasScore = (c, k) => !!(c.llm && typeof c.llm[k] === 'number');
+  const unscoredSet = new Set(G._enginesUnscored || []);
+  const SCORED = ENGINES.filter(e => !unscoredSet.has(e.key) && clusters.some(c => hasScore(c, e.key)));
+  const UNSCORED = ENGINES.filter(e => !SCORED.includes(e));
   const weightOf = c => c.pages || c.alloc || c.strength || 1;
-  const totalW = clusters.reduce((s, c) => s + weightOf(c), 0) || 1;
   const engAvg = {};
-  ENGINES.forEach(e => {
-    const weighted = clusters.reduce((s, c) => s + ((c.llm && c.llm[e.key]) || 0) * weightOf(c), 0);
-    engAvg[e.key] = Math.round(weighted / totalW);
+  SCORED.forEach(e => {
+    const cs = clusters.filter(c => hasScore(c, e.key));
+    const totalW = cs.reduce((s, c) => s + weightOf(c), 0) || 1;
+    engAvg[e.key] = Math.round(cs.reduce((s, c) => s + c.llm[e.key] * weightOf(c), 0) / totalW);
   });
+  if (!SCORED.length) {
+    wrap.innerHTML = '<p style="color:var(--axo-ink-3);font-size:14px;">No engine returned usable answers on this run, so engine coverage was not scored. Re-run the diagnostic.</p>';
+    return;
+  }
 
-  const vals = ENGINES.map(e => engAvg[e.key]);
+  // Header + unscored disclosure
+  const nameList = (arr) => arr.length === 1 ? arr[0].name
+    : arr.length === 2 ? arr[0].name + ' and ' + arr[1].name
+    : arr.slice(0, -1).map(x => x.name).join(', ') + ', and ' + arr[arr.length - 1].name;
+  const numWord = ['Zero','One','Two','Three','Four'][SCORED.length] || String(SCORED.length);
+  const titleEl = $('llmTitle');
+  if (titleEl) titleEl.textContent = SCORED.length > 1
+    ? numWord + ' engines. ' + numWord + ' different pictures of you.'
+    : 'One engine answered. Here is its picture of you.';
+  const listEl = $('llmEngineList');
+  if (listEl) listEl.textContent = nameList(SCORED);
+  const unscNote = $('llmUnscoredNote');
+  if (unscNote) {
+    if (UNSCORED.length) {
+      unscNote.style.display = '';
+      unscNote.innerHTML = '<strong>' + nameList(UNSCORED) + (UNSCORED.length > 1 ? ' were' : ' was') +
+        ' not scored on this run</strong> because ' + (UNSCORED.length > 1 ? 'their' : 'its') +
+        ' API calls failed, not because of anything on your site. ' +
+        (UNSCORED.length > 1 ? 'They are' : 'It is') + ' left out of every number in this report rather than counted as zero.';
+    } else {
+      unscNote.style.display = 'none';
+    }
+  }
+
+  const vals = SCORED.map(e => engAvg[e.key]);
   const best = Math.max(...vals), worst = Math.min(...vals);
   const spread = best - worst;
-  const ranked = [...ENGINES].sort((a, b) => engAvg[b.key] - engAvg[a.key]);
+  const ranked = [...SCORED].sort((a, b) => engAvg[b.key] - engAvg[a.key]);
   const weakest = ranked[ranked.length - 1];
   const strongest = ranked[0];
   // Tie-aware groups: every engine sharing the lowest / highest score.
-  const weakestTied = ENGINES.filter(e => engAvg[e.key] === worst);
-  const strongestTied = ENGINES.filter(e => engAvg[e.key] === best);
+  const weakestTied = SCORED.filter(e => engAvg[e.key] === worst);
+  const strongestTied = SCORED.filter(e => engAvg[e.key] === best);
   const joinNames = (arr) => arr.length === 1 ? arr[0].name
     : arr.length === 2 ? arr[0].name + ' and ' + arr[1].name
     : arr.slice(0, -1).map(x => x.name).join(', ') + ', and ' + arr[arr.length - 1].name;
@@ -3388,9 +3449,27 @@ function renderLLM() {
 
   // Engine cards
   wrap.innerHTML = ENGINES.map(e => {
+    if (!SCORED.includes(e)) {
+      const st = (G._engineStatus || {})[e.key] || {};
+      const why = st.attempted
+        ? `${st.succeeded || 0} of ${st.attempted} calls succeeded on this run.`
+        : 'This engine did not run on this diagnostic.';
+      return `
+      <div class="llm-card llm-card--unscored" data-eng="${e.id}" style="opacity:.6;">
+        <div class="llm-card__logo">
+          <div class="llm-card__dot">${e.short}</div>
+          <div class="llm-card__name">${e.name}</div>
+        </div>
+        <div class="llm-card__score" style="font-size:22px;">Not scored</div>
+        <div class="llm-card__rank">excluded from all scores</div>
+        <div class="llm-card__bar"><div class="llm-card__bar-fill" style="width:0%;"></div></div>
+        <div class="llm-card__note">The engine's API failed, so there is no measurement. ${why} This is a system issue, not a gap on your site.</div>
+      </div>`;
+    }
     const v = engAvg[e.key];
     const rank = ranked.findIndex(r => r.key === e.key) + 1;
-    const rankLbl = ['strongest', '#2 engine', '#3 engine', 'weakest'][rank - 1] || `#${rank}`;
+    const n = ranked.length;
+    const rankLbl = rank === 1 ? 'strongest' : (rank === n && n > 1 ? 'weakest' : `#${rank} engine`);
     return `
       <div class="llm-card" data-eng="${e.id}">
         <div class="llm-card__logo">
@@ -3398,7 +3477,7 @@ function renderLLM() {
           <div class="llm-card__name">${e.name}</div>
         </div>
         <div class="llm-card__score">${v}<small>/100</small></div>
-        <div class="llm-card__rank">${rankLbl}${rank === 1 ? ' · where you lead' : (rank === 4 ? ' · where to invest' : '')}</div>
+        <div class="llm-card__rank">${rankLbl}${rank === 1 && n > 1 ? ' · where you lead' : (rank === n && n > 1 ? ' · where to invest' : '')}</div>
         <div class="llm-card__bar"><div class="llm-card__bar-fill" style="width:${v}%;"></div></div>
         <div class="llm-card__note">${engineNote(e.key, v)}</div>
       </div>`;
@@ -3417,12 +3496,12 @@ function renderLLM() {
   // naming it as the publishing target is wrong advice.
   const sowhatEl = $('llmWeakSowhat');
   if (sowhatEl) {
-    const retrievalEngines = ENGINES.filter(e => ((G._engineModes && G._engineModes[e.key]) || 'parametric') === 'retrieval');
+    const retrievalEngines = SCORED.filter(e => ((G._engineModes && G._engineModes[e.key]) || 'parametric') === 'retrieval');
     const weakRetrieval = retrievalEngines.sort((a, b) => engAvg[a.key] - engAvg[b.key])[0];
     if (weakRetrieval && engAvg[weakRetrieval.key] < 70) {
       sowhatEl.innerHTML = `Among the engines that actually retrieve, <em>${weakRetrieval.name}</em> is where you are weakest at ${engAvg[weakRetrieval.key]}. That is the engine your next publishing sprint should target: structured, citable, well-organized pages. The parametric engines move with brand presence, not content velocity.`;
     } else if (weakRetrieval) {
-      sowhatEl.innerHTML = `Both retrieval engines already cite you well (lowest is <em>${weakRetrieval.name}</em> at ${engAvg[weakRetrieval.key]}). Hold that by keeping content fresh and citable; the parametric engines reflect brand awareness, reported separately.`;
+      sowhatEl.innerHTML = `The retrieval engines already cite you well (lowest is <em>${weakRetrieval.name}</em> at ${engAvg[weakRetrieval.key]}). Hold that by keeping content fresh and citable; the parametric engines reflect brand awareness, reported separately.`;
     }
   }
 
@@ -3431,8 +3510,14 @@ function renderLLM() {
   if (matrix) {
     const rowsHtml = clusters.map(c => {
       const row = ENGINES.map(e => {
-        const v = (c.llm && c.llm[e.key]) || 0;
-        const clusterVals = ENGINES.map(ee => (c.llm && c.llm[ee.key]) || 0);
+        if (!SCORED.includes(e) || !hasScore(c, e.key)) {
+          return `<div class="llm-matrix__cell" title="Not scored: engine API failed on this run">
+          <div class="llm-matrix__v" style="color:var(--axo-ink-4);">—</div>
+          <div class="llm-matrix__heat" style="background:transparent;"></div>
+        </div>`;
+        }
+        const v = c.llm[e.key];
+        const clusterVals = SCORED.filter(ee => hasScore(c, ee.key)).map(ee => c.llm[ee.key]);
         const cMax = Math.max(...clusterVals), cMin = Math.min(...clusterVals);
         const cRange = cMax - cMin;
         let klass = '';
@@ -3445,7 +3530,8 @@ function renderLLM() {
           <div class="llm-matrix__heat" style="background:${heatColor};"></div>
         </div>`;
       }).join('');
-      const avg = Math.round(ENGINES.reduce((s, e) => s + ((c.llm && c.llm[e.key]) || 0), 0) / ENGINES.length);
+      const scoredHere = SCORED.filter(e => hasScore(c, e.key));
+      const avg = scoredHere.length ? Math.round(scoredHere.reduce((s, e) => s + c.llm[e.key], 0) / scoredHere.length) : '—';
       return `
         <div class="llm-matrix__row">
           <div class="llm-matrix__rlbl">${c.name}</div>
@@ -3469,7 +3555,8 @@ function renderLLM() {
     const disagreements = clusters
       .map(c => {
         if (!c.llm) return null;
-        const vs = ENGINES.map(e => ({ e, v: c.llm[e.key] || 0 }));
+        const vs = SCORED.filter(e => hasScore(c, e.key)).map(e => ({ e, v: c.llm[e.key] }));
+        if (vs.length < 2) return null;
         vs.sort((a, b) => b.v - a.v);
         return { cluster: c, lead: vs[0], lag: vs[vs.length - 1], gap: vs[0].v - vs[vs.length - 1].v };
       })
@@ -3781,6 +3868,26 @@ function renderCompetitors() {
 
 function renderCompetitorsDeep() {
   if (!G.cmpDeep || !G.cmpDeep.length) return;
+  // Lede states the REAL crawl depths. It used to say "between 540 and 8,400
+  // pages" on every report, including ones where a rival was crawled at 1 page.
+  const rivals = G.cmpDeep.filter(c => !c.you);
+  const pg = rivals.map(c => c.pages || 0).filter(n => n > 0);
+  const ledeEl = $('ch8Lede');
+  if (ledeEl && rivals.length) {
+    const range = pg.length
+      ? (Math.min(...pg) === Math.max(...pg) ? Math.min(...pg).toLocaleString() + ' pages each'
+         : 'between ' + Math.min(...pg).toLocaleString() + ' and ' + Math.max(...pg).toLocaleString() + ' pages')
+      : 'with page counts unavailable';
+    const thin = rivals.filter(c => (c.pages || 0) < 30);
+    ledeEl.innerHTML = 'Each of the ' + rivals.length + ' competitor' + (rivals.length === 1 ? '' : 's') +
+      ' above was crawled (' + range + ') and scored on the same buyer questions and engines.' +
+      (thin.length ? ' <strong>' + thin.length + (thin.length === 1 ? ' had a thin crawl' : ' had thin crawls') + '</strong> (under 30 pages), so treat ' + (thin.length === 1 ? 'that score' : 'those scores') + ' as low-confidence.' : ' This is the unvarnished comparison.');
+  }
+  const metaEl = $('ch8Meta');
+  if (metaEl) {
+    const n = (G._enginesUsed || []).filter(e => !(G._enginesUnscored || []).includes(e)).length;
+    metaEl.textContent = 'same rubric · ' + (n ? n + ' scored engines' : 'same engines');
+  }
   const validScores = G.cmpDeep.map(c => c.axo).filter(v => v != null && Number.isFinite(v));
   const max = validScores.length ? Math.max(...validScores) : 100;
   $('cmpDeep').innerHTML = G.cmpDeep.map((c, i) => {
@@ -3789,7 +3896,8 @@ function renderCompetitorsDeep() {
     const deltaHtml = (c.delta != null && c.delta !== 0)
       ? `<div style="font-family:var(--font-mono);font-size:10px;color:${c.delta>0?'#558A1F':'#C54A1F'};font-weight:700;margin-top:2px;">${c.delta>0?'+':''}${c.delta}</div>`
       : '';
-    const pagesLabel = c.pages ? c.pages.toLocaleString() + ' pages' : (c.you ? '' : 'crawling…');
+    const conf = c.you ? '' : ((c.pages || 0) < 30 ? ' · low confidence' : '');
+    const pagesLabel = (c.pages ? c.pages.toLocaleString() + ' pages' : (c.you ? '' : 'pages n/a')) + conf;
     return `<div class="cmp-row">
       <div class="cmp-rank">${c.you ? '★' : String(i+1).padStart(2,'0')}</div>
       <div class="cmp-name">${c.name}<small>${pagesLabel}${c.you ? ' · you' : ''}</small></div>
@@ -3823,40 +3931,59 @@ function renderFunnel() {
 function renderMethodology() {
   const body = $('methBody');
   if (!body) return;
-  // Use shared stage pcts from renderAll (same formula, consistent numbers)
-  const s = G._aeoScore || 50;
-  const stagePcts = G._stagePcts || {
-    unaware:  Math.max(10, Math.round(s * 0.55)),
-    aware:    Math.min(75, Math.round(s * 0.75 + 10)),
-    compare:  Math.max(15, Math.round(s * 0.7 + 5)),
-    consider: Math.min(80, Math.round(s * 0.8 + 10)),
-    decide:   Math.min(85, Math.round(s * 0.8 + 20))
+  // The appendix now lists the EXACT questions sent to the engines, with each
+  // engine's actual result. It used to print a separate fallback question bank
+  // (persona names cut to four words: "VP of Marketing at?"), so the appendix
+  // did not match what was measured.
+  const stagePcts = G._stageScores || G._stagePcts || {};
+  const audit = G._queryAudit || [];
+  const realQs = (G._questions || []).length ? G._questions : null;
+  const qs0 = realQs || (G.queries || []);
+  const engOrder = ['claude', 'openai', 'perplexity', 'gemini'];
+  const engLabel = { claude: 'Claude', openai: 'GPT', perplexity: 'Perplexity', gemini: 'Gemini' };
+  const unsc = new Set(G._enginesUnscored || []);
+  const ran = engOrder.filter(e => audit.some(o => o.engine === e) || (G._enginesUsed || []).includes(e));
+  const results = new Map();
+  audit.forEach(o => results.set(o.id + '|' + o.stage + '|' + o.engine, o));
+  const chip = (q, e) => {
+    const o = results.get(q.id + '|' + q.stage + '|' + e);
+    let st = 'absent', tip = 'Answered, did not mention you';
+    if (unsc.has(e) || !o || o.ok === false || o.scored === false) { st = 'failed'; tip = 'Not scored: engine API failed'; }
+    else if (o.brandCited) { st = 'cited'; tip = 'Cited your site'; }
+    else if (o.brandPresent) { st = 'named'; tip = 'Named you, did not cite your site'; }
+    return '<span class="meth-q__eng meth-q__eng--' + st + '" title="' + tip + '">' + engLabel[e] + '</span>';
   };
   const stageMeta = {
-    unaware:  { label: 'Unaware',  score: stagePcts.unaware + '% presence', blurb: 'Category-level education queries. Where weakest-stage diagnosis is concentrated.' },
-    aware:    { label: 'Aware',    score: stagePcts.aware + '% presence', blurb: 'Shortlist-discovery queries. Already strong — lighter sampling.' },
-    compare:  { label: 'Compare',  score: stagePcts.compare + '% presence', blurb: 'Head-to-head evaluation queries. The expensive gap.' },
-    consider: { label: 'Consider', score: stagePcts.consider + '% presence', blurb: 'Deep vendor validation queries. Strong performance.' },
-    decide:   { label: 'Decide',   score: stagePcts.decide + '% presence', blurb: 'Procurement and kickoff queries. Strongest stage.' }
+    unaware: 'Category-level education questions.',
+    aware: 'Shortlist-discovery questions.',
+    compare: 'Head-to-head evaluation questions.',
+    consider: 'Vendor validation questions.',
+    decide: 'Procurement and kickoff questions.'
   };
-  const engLabel = { claude: 'Claude', cla: 'Claude', gpt: 'GPT', openai: 'GPT', prp: 'Perplexity', perplexity: 'Perplexity', gem: 'Gemini', gemini: 'Gemini' };
-  const stages = ['unaware','aware','compare','consider','decide'];
-  body.innerHTML = stages.map(s => {
-    const qs = G.queries.filter(q => q.stage === s);
-    const m = stageMeta[s];
+  const stageLbl = { unaware: 'Unaware', aware: 'Aware', compare: 'Compare', consider: 'Consider', decide: 'Decide' };
+  const legend = (realQs && audit.length)
+    ? '<div class="meth-legend"><span><span class="meth-q__eng meth-q__eng--cited">Engine</span> cited your site</span>' +
+      '<span><span class="meth-q__eng meth-q__eng--named">Engine</span> named you, no citation</span>' +
+      '<span><span class="meth-q__eng meth-q__eng--absent">Engine</span> did not mention you</span>' +
+      (unsc.size ? '<span><span class="meth-q__eng meth-q__eng--failed">Engine</span> not scored (API failed)</span>' : '') + '</div>'
+    : '';
+  body.innerHTML = legend + ['unaware','aware','compare','consider','decide'].map(st => {
+    const qs = qs0.filter(q => q.stage === st);
+    if (!qs.length) return '';
+    const pct = stagePcts[st];
     return `
       <div class="meth-stage">
         <div class="meth-stage__h">
-          <span class="meth-stage__lbl">${m.label}</span>
-          <span class="meth-stage__score">${m.score}</span>
+          <span class="meth-stage__lbl">${stageLbl[st]}</span>
+          <span class="meth-stage__score">${pct != null ? pct + '% presence' : ''}</span>
           <span class="meth-stage__n">${qs.length} queries</span>
         </div>
-        <p style="font-size:13px;color:var(--axo-ink-3);margin:-6px 0 14px;max-width:640px;line-height:1.55;">${m.blurb}</p>
+        <p style="font-size:13px;color:var(--axo-ink-3);margin:-6px 0 14px;max-width:640px;line-height:1.55;">${stageMeta[st]}</p>
         ${qs.map(q => `
           <div class="meth-q">
             <span class="meth-q__id">${q.id}</span>
-            <span class="meth-q__txt">${q.q}</span>
-            <span class="meth-q__engines">${q.engines.map(e => `<span class="meth-q__eng meth-q__eng--${e}">${engLabel[e]}</span>`).join('')}</span>
+            <span class="meth-q__txt">${escHtml(q.q)}</span>
+            <span class="meth-q__engines">${(realQs && audit.length ? ran : (q.engines || [])).map(e => realQs && audit.length ? chip(q, e) : `<span class="meth-q__eng">${engLabel[e] || e}</span>`).join('')}</span>
           </div>
         `).join('')}
       </div>

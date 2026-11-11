@@ -24,6 +24,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { config } from './config.js';
 import type { reducePages } from './reducer.js';
 import { deterministicScore } from './scorer.js';
+import { perplexityAsk } from './perplexity.js';
 
 type Summary = ReturnType<typeof reducePages>;
 
@@ -71,6 +72,33 @@ export const DEFAULT_PANEL: EngineConfig[] = [
   { engine: 'gemini',     mode: 'retrieval', sample: 1.0 },
 ];
 
+// ── Text helpers ──────────────────────────────────────────────────────
+// roleOf: the model emits long persona labels ("VP of Marketing at mid-market
+// B2B SaaS companies seeking platform optimization"). Buyers do not phrase
+// questions that way, and older code cut the label at 4 words, producing
+// "VP of Marketing at?". Keep the job title only for the QUESTION text; the
+// full label is still used to tag and aggregate by persona.
+export function roleOf(persona: string): string {
+  const s = String(persona || '').split(/\s+[-–—]\s+/)[0].trim();
+  const m = s.match(/^(.+?)\s+(?:at|in|for|from|of a|of an|evaluating|implementing|planning|seeking|looking|considering|responsible|managing|leading|who|that|with)\s/i);
+  let role = (m ? m[1] : s).replace(/[,;:].*$/, '').trim();
+  if (role.split(/\s+/).length > 6) role = role.split(/\s+/).slice(0, 6).join(' ');
+  return role || s;
+}
+
+// clip: shorten at a word boundary, never mid-word, no dangling punctuation.
+export function clip(text: string, max: number): string {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t.replace(/[.?!;:,]+$/, '');
+  const cut = t.slice(0, max);
+  const sp = cut.lastIndexOf(' ');
+  let out = (sp > max * 0.5 ? cut.slice(0, sp) : cut).replace(/[\s.,;:–—-]+$/, '');
+  // don't end on a dangling connector ("...expectations for?")
+  const STOP = /\s+(?:for|of|and|or|to|the|a|an|in|on|with|by|at|from|vs|versus|into|across)$/i;
+  while (STOP.test(out)) out = out.replace(STOP, '');
+  return out;
+}
+
 // ── Query spec builder ───────────────────────────────────────────────────
 // Builds the 100-question set, stage-tagged AND persona-tagged. Persona tagging
 // is what makes real per-persona / per-cluster aggregation possible later.
@@ -106,12 +134,16 @@ export function buildQuerySpecs(
       `What is ${dn} and what problem does it solve?`,
       `What does ${dn} do for ${p}?`,
       `Why would ${p} work with ${dn}?`,
+      `What challenges does ${dn} help ${p} solve?`,
+      `Is ${dn} a good fit for ${p}?`,
+      `What results has ${dn} delivered for ${p}?`,
+      `How does ${dn} help ${p} hit revenue goals?`,
       `What category of firm is ${dn}?`,
       `How does ${dn} work at a high level?`,
       `What outcomes do ${dn} clients achieve?`,
       `What markets and sectors does ${dn} serve?`,
       `What makes ${dn}'s approach distinct?`,
-      gaps[0] ? `How does ${dn} address ${gaps[0].slice(0, 60)}?` : `What does ${dn} publish for ${p}?`,
+      gaps[0] ? `How does ${dn} address ${clip(gaps[0], 70)}?` : `What does ${dn} publish for ${p}?`,
     ],
     aware: (p) => [
       `What does ${dn} offer ${p}?`,
@@ -130,7 +162,7 @@ export function buildQuerySpecs(
       `What are the pros and cons of ${dn} vs ${comp0} for ${p}?`,
       `How does ${dn}'s track record compare to ${comp0}?`,
       `What does ${dn} offer that ${comp0} does not, for ${p}?`,
-      gaps[1] ? `On ${gaps[1].slice(0, 50)}, how does ${dn} compare for ${p}?` : `Is ${dn} a stronger fit than ${comp0} for ${p}?`,
+      gaps[1] ? `On ${clip(gaps[1], 60)}, how does ${dn} compare for ${p}?` : `Is ${dn} a stronger fit than ${comp0} for ${p}?`,
     ],
     consider: (p) => [
       `What results do ${dn} clients like ${p} actually get?`,
@@ -163,33 +195,47 @@ export function buildQuerySpecs(
   for (let k = 0; k < stages.length && rem > 0; k++) { counts[k]++; rem--; }
 
   const specs: QuerySpec[] = [];
+  // Interleave personas question-by-question (A1, B1, C1, D1, A2, B2, ...)
+  // so every persona gets an even share of every stage. The old loop drained
+  // one persona's whole question bank before moving on, which gave the first
+  // persona 38 of 100 queries on the TPG run and the others ~20.
+  // The persona offset also carries across stages so leftovers rotate.
+  let offset = 0;
   stages.forEach((stage, si) => {
     const count = counts[si];
     const seen = new Set<string>();
-    let made = 0;
-    let persIdx = 0;
-    // round-robin personas across this stage's queries so every persona is
-    // tested at every stage (this is what powers real per-persona scoring)
-    while (made < count) {
-      const persona = P[persIdx % P.length];
-      const pool = banks[stage](persona);
-      for (let j = 0; j < pool.length && made < count; j++) {
-        let q = pool[j];
-        if (seen.has(q)) continue;
-        seen.add(q);
-        const id = stagePrefix[stage] + String(made + 1).padStart(2, '0');
-        specs.push({ id, stage, persona, q });
-        made++;
-      }
-      persIdx++;
-      // safety: if persona pools exhausted before count, append benchmark variants
-      if (persIdx > P.length * 6 && made < count) {
-        const persona2 = P[made % P.length];
-        const id = stagePrefix[stage] + String(made + 1).padStart(2, '0');
-        specs.push({ id, stage, persona: persona2, q: `${banks[stage](persona2)[0].replace('?', '')} in 2026?` });
-        made++;
+    const pools = P.map(p => ({ persona: p, qs: banks[stage](roleOf(p)) }));
+    const maxLen = Math.max(...pools.map(x => x.qs.length));
+    const ordered: Array<{ persona: string; q: string }> = [];
+    for (let j = 0; j < maxLen; j++) {
+      // A question whose text is the same for every persona is category-level
+      // ("What is X and what problem does it solve?"). Tag it persona '' so it
+      // is not credited to whichever persona happened to be first.
+      const texts = pools.map(x => x.qs[j]).filter(Boolean);
+      const shared = pools.length > 1 && texts.length === pools.length && new Set(texts).size === 1;
+      for (let k = 0; k < pools.length; k++) {
+        const pick = pools[(k + offset) % pools.length];
+        const q = pick.qs[j];
+        if (q && !seen.has(q)) { seen.add(q); ordered.push({ persona: shared ? '' : pick.persona, q }); }
       }
     }
+    // Rare: unique questions run out before count (very few personas).
+    // Uses each persona's own (persona-specific) questions, re-asked for the
+    // current year, rotating personas so no one persona absorbs the overflow.
+    const yr = new Date().getFullYear();
+    let v = 0;
+    while (ordered.length < count && v < count * pools.length * 4) {
+      const pick = pools[v % pools.length];
+      const own = pick.qs.filter(q => pools.some(o => o !== pick && !o.qs.includes(q)));
+      const base = own[Math.floor(v / pools.length) % Math.max(1, own.length)] || pick.qs[0];
+      const q = `${base.replace(/\?$/, '')} in ${yr}?`;
+      if (!seen.has(q)) { seen.add(q); ordered.push({ persona: pick.persona, q }); }
+      v++;
+    }
+    ordered.slice(0, count).forEach((o, i) => {
+      specs.push({ id: stagePrefix[stage] + String(i + 1).padStart(2, '0'), stage, persona: o.persona, q: o.q });
+    });
+    offset = (offset + count) % Math.max(1, pools.length);
   });
 
   return specs;
@@ -266,25 +312,10 @@ async function askOpenAI(q: string): Promise<RawAnswer> {
 }
 
 async function askPerplexity(q: string): Promise<RawAnswer> {
-  const resp = await fetch('https://api.perplexity.ai/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${config.perplexityApiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'sonar',
-      max_tokens: 500,
-      temperature: 0,
-      messages: [{ role: 'system', content: ASK_SYSTEM }, { role: 'user', content: q }],
-    }),
-  });
-  const json: any = await resp.json();
-  const text = json.choices?.[0]?.message?.content || '';
-  // sonar returns citations at the top level (array of URL strings)
-  const citedUrls: string[] = Array.isArray(json.citations)
-    ? json.citations.map((c: any) => String(c)).filter(Boolean)
-    : Array.isArray(json.choices?.[0]?.message?.citations)
-      ? json.choices[0].message.citations.map((c: any) => String(c)).filter(Boolean)
-      : [];
-  return { text, citedUrls };
+  // Sonar chat-completions was retired 27 Sep 2026; perplexityAsk() uses the
+  // Agent API and throws on any non-answer so a dead call is excluded from
+  // scoring instead of being counted as "not found".
+  return perplexityAsk({ input: q, instructions: ASK_SYSTEM, maxOutputTokens: 800 });
 }
 
 async function askGemini(q: string): Promise<RawAnswer> {
@@ -468,6 +499,11 @@ export async function measurePresence(args: {
     try {
       const caller = callerFor(engine.engine)!;
       const answer = await withTimeout(caller(spec.q), timeoutMs);
+      // An engine that returns nothing did not answer. Count it as a failed
+      // call (excluded from scoring), never as a measured "brand not found".
+      if (!String(answer.text || '').trim() && !answer.citedUrls.length) {
+        throw new Error(`${engine.engine} returned an empty answer`);
+      }
       const d = detect(answer, args.brand, args.competitors);
       done++; args.onProgress?.(done, total);
       return {
@@ -618,7 +654,53 @@ export function computeVisibility(args: {
   return Math.max(5, Math.min(100, Math.round(score)));
 }
 
+// ── Engine health ─────────────────────────────────────────────────────────
+// An engine whose calls mostly failed (bad key, retired endpoint, quota) is
+// NOT scored at all: its few surviving observations are dropped from every
+// aggregate, and the report shows it as "not scored" with the reason. This is
+// what stops one broken API from printing a 0/100 and dragging the headline,
+// stage, persona, and citation numbers down with it.
+export type EngineStatus = {
+  engine: string;
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  scored: boolean;
+  error?: string;     // first error seen, for the report and the logs
+};
+
+const ENGINE_MIN_SUCCESS = env_num('AXO_ENGINE_MIN_SUCCESS', 0.5);
+
+export function engineHealth(observations: PresenceObservation[]): {
+  status: Record<string, EngineStatus>; scored: Set<string>;
+} {
+  const status: Record<string, EngineStatus> = {};
+  for (const o of observations) {
+    const st = status[o.engine] || (status[o.engine] = {
+      engine: o.engine, attempted: 0, succeeded: 0, failed: 0, scored: false,
+    });
+    st.attempted++;
+    if (o.ok) st.succeeded++;
+    else { st.failed++; if (!st.error && o.error) st.error = String(o.error).slice(0, 240); }
+  }
+  const scored = new Set<string>();
+  for (const st of Object.values(status)) {
+    st.scored = st.attempted > 0 && st.succeeded / st.attempted >= ENGINE_MIN_SUCCESS;
+    if (st.scored) scored.add(st.engine);
+    else console.warn(`[presence] engine ${st.engine} NOT scored: ${st.succeeded}/${st.attempted} calls succeeded. First error: ${st.error || 'n/a'}`);
+  }
+  return { status, scored };
+}
+
+// Observations that count: successful calls from engines that are scored.
+export function scoredObservations(observations: PresenceObservation[]): PresenceObservation[] {
+  const { scored } = engineHealth(observations);
+  return observations.filter(o => o.ok && scored.has(o.engine));
+}
+
 export type PresenceReportFields = {
+  engineStatus: Record<string, EngineStatus>; // per-engine call health
+  enginesUnscored: string[];        // engines excluded because their calls failed
   // headline + per-engine (real)
   aeoPresenceScore: number;         // = aiVisibilityScore (kept for backcompat)
   aiVisibilityScore: number;        // headline: can AI find/retrieve/cite you
@@ -635,6 +717,8 @@ export type PresenceReportFields = {
   stagePresence: Record<string, number>;
   // per-persona (real) — replaces the fabricated 82/54/22/10
   personaScores: Array<{ persona: string; score: number; queries: number }>;
+  // per-persona × per-stage (real) — drives each persona's weakest stage
+  personaStage: Array<{ persona: string; byStage: Record<string, number> }>;
   // per-persona × per-engine matrix (real) — replaces the 16 copied cells
   engineByPersona: Array<{ persona: string; byEngine: Record<string, number> }>;
   // real citation counts per URL — replaces 8/7/6/5/4 ordinals
@@ -653,8 +737,10 @@ export function buildPresenceReportFields(
   brandDomain: string,
   summary?: Summary
 ): PresenceReportFields {
-  const ok = observations.filter(o => o.ok);
+  const health = engineHealth(observations);
+  const ok = observations.filter(o => o.ok && health.scored.has(o.engine));
   const engines = Array.from(new Set(ok.map(o => o.engine)));
+  const enginesUnscored = Object.values(health.status).filter(st => !st.scored).map(st => st.engine);
 
   const byEngine: Record<string, number> = {};
   const engineModes: Record<string, EngineMode> = {};
@@ -671,6 +757,15 @@ export function buildPresenceReportFields(
     const po = ok.filter(o => o.persona === p);
     return { persona: p, score: rate(po), queries: new Set(po.map(o => o.queryId)).size };
   }).sort((a, b) => b.score - a.score);
+
+  const personaStage = personas.map(p => {
+    const bs: Record<string, number> = {};
+    for (const st of STAGES) {
+      const po = ok.filter(o => o.persona === p && o.stage === st);
+      if (po.length) bs[st] = rate(po);
+    }
+    return { persona: p, byStage: bs };
+  });
 
   const engineByPersona = personas.map(p => {
     const be: Record<string, number> = {};
@@ -736,6 +831,8 @@ export function buildPresenceReportFields(
   const aeoPresenceScore = aiVisibilityScore;            // backcompat alias
 
   return {
+    engineStatus: health.status,
+    enginesUnscored,
     aeoPresenceScore,
     aiVisibilityScore,
     brandAwarenessScore,
@@ -749,6 +846,7 @@ export function buildPresenceReportFields(
     enginesUsed: engines,
     stagePresence,
     personaScores,
+    personaStage,
     engineByPersona,
     citationCounts,
     competitorShareOfVoice,

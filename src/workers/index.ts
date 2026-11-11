@@ -13,11 +13,13 @@ import {
   buildQuerySpecs,
   measurePresence,
   buildPresenceReportFields,
+  scoredObservations,
   computeVisibility,
   vocabularyHeadline,
   type PresenceObservation,
 } from '../presence.js';
 import { ensurePresenceSchema } from '../migrate.js';
+import { writeAxoResultToHubSpot } from '../hubspot.js';
 
 requireConfig();
 
@@ -107,7 +109,9 @@ Return ONLY a valid JSON array with exactly this shape, nothing else:
 // confident-looking number. report.ts filters null scores out of the chart, so
 // a 1-page crawl no longer surfaces as "45".
 
-const COMPETITOR_MIN_PAGES = 5;
+// Raised 5 → 10 (env-tunable). A 1-17 page crawl cannot support a score
+// shown side by side with a 600-page subject crawl.
+const COMPETITOR_MIN_PAGES = Number(process.env.AXO_COMPETITOR_MIN_PAGES || 10);
 
 async function scoreCompetitorSite(
   compDomain: string,
@@ -134,8 +138,11 @@ async function scoreCompetitorSite(
       pagesFetched: compSummary.pagesFetched,
       avgAeoSignal: compSummary.avgAeoSignal,
       method: 'insufficient',
-      vocab: 0,
-      corpus: 0,
+      // null, not 0: the unified scoring pass skips corpus == null. Returning
+      // 0 here slipped past that check and produced scores like "Etumos 5"
+      // from a 1-page crawl.
+      vocab: null as unknown as number,
+      corpus: null as unknown as number,
     };
   }
 
@@ -494,7 +501,8 @@ async function runDiagnostic(jobId: string) {
   // and weights as the subject. A thin competitor can no longer outrank a deep
   // one on inflated LLM averages.
   if (observations.length) {
-    const retrievalObs = observations.filter(o => o.ok && o.mode === 'retrieval');
+    // Only engines that actually answered count (failed engines excluded).
+    const retrievalObs = scoredObservations(observations).filter(o => o.mode === 'retrieval');
     const hostMatch = (domain: string) => {
       const root = domain.split('.')[0];
       return (o: PresenceObservation) => o.citedUrls.some(u => {
@@ -506,7 +514,7 @@ async function runDiagnostic(jobId: string) {
     };
     for (const c of competitorSummaries) {
       if (!c.domain || c.domain === 'unknown') continue;
-      if (c.corpus == null) continue; // crawl was insufficient → leave score null
+      if (c.corpus == null || c.method === 'insufficient') continue; // crawl too thin → leave score null
       const cited = retrievalObs.filter(hostMatch(c.domain)).length;
       const compCitationRate = retrievalObs.length ? Math.round((cited / retrievalObs.length) * 100) : 0;
       c.liveCitationRate = compCitationRate;
@@ -535,6 +543,7 @@ async function runDiagnostic(jobId: string) {
     crawlPageCount: pages.length,
     presence,
     observations,
+    specs,
   });
 
   const headlineScore = presence ? presence.aeoPresenceScore : blended.score;
@@ -552,6 +561,13 @@ async function runDiagnostic(jobId: string) {
   );
 
   await updateJob(jobId, { status: 'complete', stage: 'complete', completedAt: new Date() });
+
+  // Write job id + score back to the HubSpot company record. Every run, no
+  // matter which front end started it, so the dashboard and the AEO Collector
+  // read the latest job instead of a stale one. Best-effort: never fails a job.
+  await writeAxoResultToHubSpot({ domain: job.domain, jobId, score: headlineScore })
+    .then(r => console.log(`[hubspot] ${r}`))
+    .catch(err => console.warn(`[hubspot] writeback failed: ${err?.message || err}`));
   await event(jobId, 'report.completed', { score: headlineScore, enginesUsed: presence ? presence.enginesUsed : blended.enginesUsed });
 
   if (config.n8nWebhookUrl) {

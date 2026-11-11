@@ -5,6 +5,8 @@ import {
   computeVocabularyCoverage,
   vocabularyHeadline,
   computeContentFormatMix,
+  roleOf,
+  clip,
   type PresenceReportFields,
   type PresenceObservation,
 } from './presence.js';
@@ -36,8 +38,10 @@ function generateQueries(
   const bjg = intelligence.buyerJourneyGaps || {};
   const comp0 = competitorDomains[0] ? competitorDomains[0].split('.')[0] : 'competitors';
   const comp1 = competitorDomains[1] ? competitorDomains[1].split('.')[0] : 'alternatives';
-  const p0 = personas[0] ? personas[0].split(' ').slice(0, 4).join(' ') : 'buyers';
-  const p1 = personas[1] ? personas[1].split(' ').slice(0, 4).join(' ') : 'decision makers';
+  // roleOf keeps the job title ("VP of Marketing"); the old 4-word cut
+  // produced fragments like "VP of Marketing at".
+  const p0 = personas[0] ? roleOf(personas[0]) : 'buyers';
+  const p1 = personas[1] ? roleOf(personas[1]) : 'decision makers';
 
   const banks: Record<string, string[]> = {
     unaware: [
@@ -61,8 +65,8 @@ function generateQueries(
       `What does a ${p0} gain from working with ${dn}?`,
       `How long has ${dn} been in this space?`,
       `What industries does ${dn} specialize in?`,
-      gaps[0] ? `How does ${dn} address: ${gaps[0].substring(0, 60)}?` : `What thought leadership does ${dn} produce?`,
-      gaps[1] ? `What content does ${dn} publish about: ${gaps[1].substring(0, 50)}?` : `Does ${dn} publish research or benchmarks?`,
+      gaps[0] ? `How does ${dn} address: ${clip(gaps[0], 70)}?` : `What thought leadership does ${dn} produce?`,
+      gaps[1] ? `What content does ${dn} publish about: ${clip(gaps[1], 60)}?` : `Does ${dn} publish research or benchmarks?`,
       `What trends is ${dn} tracking in this industry?`,
       `How does ${dn} define success for its customers?`,
       `What is ${dn}'s approach to ${p1} challenges?`,
@@ -101,7 +105,7 @@ function generateQueries(
       `${dn} vs ${comp0}: which delivers faster ROI?`,
       `How does ${dn} approach this differently than ${comp1}?`,
       `What do analysts say about ${dn} vs the competitive set?`,
-      gaps[2] ? `Does ${dn} offer: ${gaps[2].substring(0, 60)}?` : `Does ${dn} have a stronger methodology than ${comp0}?`,
+      gaps[2] ? `Does ${dn} offer: ${clip(gaps[2], 70)}?` : `Does ${dn} have a stronger methodology than ${comp0}?`,
       `Which companies switch from ${comp0} to ${dn} and why?`,
       `What is the switching cost from ${comp0} to ${dn}?`,
       `How do ${dn} and ${comp0} differ in their approach to ${p0}?`,
@@ -109,7 +113,7 @@ function generateQueries(
       `What do ${p0} prefer about ${dn} over alternatives?`,
       `How does ${dn}'s track record compare to ${comp0}?`,
       `What is unique about ${dn} that no competitor offers?`,
-      bjg.consideration ? bjg.consideration.substring(0, 100) + '?' : `Why do buyers choose ${dn} at the evaluation stage?`,
+      bjg.consideration ? `How does ${dn} address ${clip(bjg.consideration, 90)}?` : `Why do buyers choose ${dn} at the evaluation stage?`,
       `${dn} vs ${comp0}: support and ongoing services comparison`,
       `Is ${dn} a better long-term investment than ${comp0}?`,
       `What do G2 or Gartner reviews say about ${dn}?`,
@@ -127,13 +131,13 @@ function generateQueries(
       `What is the NPS or satisfaction score for ${dn}?`,
       `How does ${dn} handle enterprise-scale requirements?`,
       `What SLAs or guarantees does ${dn} offer?`,
-      gaps[3] ? `What proof does ${dn} have for: ${gaps[3].substring(0, 60)}?` : `What is ${dn}'s most impressive client outcome?`,
+      gaps[3] ? `What proof does ${dn} have for: ${clip(gaps[3], 70)}?` : `What is ${dn}'s most impressive client outcome?`,
       `How transparent is ${dn} about results and reporting?`,
       `What do ${p1} say about working with ${dn}?`,
       `Does ${dn} have references or referrals available?`,
       `How does ${dn} ensure quality control?`,
       `What risks should I be aware of when working with ${dn}?`,
-      bjg.awareness ? bjg.awareness.substring(0, 100) + '?' : `What is ${dn} known for in the industry?`,
+      bjg.awareness ? `How does ${dn} address ${clip(bjg.awareness, 90)}?` : `What is ${dn} known for in the industry?`,
     ],
     decide: [
       `How do I start an engagement with ${dn}?`,
@@ -146,7 +150,7 @@ function generateQueries(
       `Does ${dn} offer pilot or phased engagements?`,
       `What approvals do I need internally to move forward with ${dn}?`,
       `How does ${dn} handle contract renewals and expansions?`,
-      bjg.decision ? bjg.decision.substring(0, 100) + '?' : `What is the fastest way to get started with ${dn}?`,
+      bjg.decision ? `How does ${dn} address ${clip(bjg.decision, 90)}?` : `What is the fastest way to get started with ${dn}?`,
       `What information does ${dn} need to prepare a proposal?`,
       `Does ${dn} have a standard engagement template or is everything custom?`,
     ],
@@ -285,10 +289,21 @@ function enrichClustersWithPresence(
       p.persona.toLowerCase().startsWith(String(c.name).toLowerCase().slice(0, 12)) ||
       String(c.name).toLowerCase().startsWith(p.persona.toLowerCase().slice(0, 12))
     );
+    // Replace the index-assigned "hot" stage with this persona's MEASURED
+    // weakest stage (and second weakest as "warm").
+    let stages = c.stages;
+    const ps = fuzzy && (presence.personaStage || []).find(x => x.persona === fuzzy.persona);
+    if (ps && Object.keys(ps.byStage).length) {
+      const ranked = Object.entries(ps.byStage).sort((a, b) => a[1] - b[1]);
+      stages = {};
+      stages[ranked[0][0]] = 'hot';
+      if (ranked[1]) stages[ranked[1][0]] = 'warm';
+    }
     return {
       ...c,
       strength: fuzzy ? fuzzy.score : c.strength,
       queryMatches: fuzzy ? fuzzy.queries : c.queryMatches,
+      stages,
     };
   });
 }
@@ -306,6 +321,7 @@ export function buildReport(args: {
   crawlPageCount?: number;
   presence?: PresenceReportFields | null;          // REAL measured presence
   observations?: PresenceObservation[];            // raw, for the audit appendix
+  specs?: Array<{ id: string; stage: string; persona: string; q: string }>; // the questions actually asked
 }) {
   const bestData = args.llmPanel.find(r => r.ok && r.data && Object.keys(r.data).length)?.data || {};
 
@@ -368,6 +384,8 @@ export function buildReport(args: {
       crawlPageCount,
       crawlConfidence,
       presenceMeasured: !!presence,
+      engineStatus: presence ? presence.engineStatus : null,
+      enginesUnscored: presence ? presence.enginesUnscored : [],
     },
     intelligence,
     stageScores,
@@ -386,9 +404,13 @@ export function buildReport(args: {
     // Auditable: real questions asked + which engines answered + the result.
     queryAudit: (args.observations || []).map(o => ({
       id: o.queryId, stage: o.stage, persona: o.persona, engine: o.engine,
-      mode: o.mode, brandPresent: o.brandPresent, brandCited: o.brandCited,
+      mode: o.mode, ok: o.ok, brandPresent: o.brandPresent, brandCited: o.brandCited,
       prominence: o.prominence, competitorsNamed: o.competitorsNamed,
+      scored: !presence || presence.enginesUsed.includes(o.engine),
     })),
+    // The exact questions sent to the engines. The appendix renders these
+    // (with per-engine results from queryAudit) instead of the fallback bank.
+    questions: (args.specs || []).map(s => ({ id: s.id, stage: s.stage, persona: s.persona, q: s.q })),
 
     clusters,
     // fallback display list only; appendix should render from queryAudit when present
