@@ -2,3 +2,4 @@ starlette==0.45.3
 uvicorn[standard]==0.34.0
 httpx[http2]==0.28.1
 beautifulsoup4==4.12.3
+protego>=0.3.1

@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
-from urllib.robotparser import RobotFileParser
+from protego import Protego
 
 import httpx
 from bs4 import BeautifulSoup
@@ -569,7 +569,7 @@ async def fetch_text(client: httpx.AsyncClient, url: str, max_bytes: int) -> Opt
     return maybe_decode_gzip(res.body, url)
 
 
-async def build_robots(client: httpx.AsyncClient, start_url: str, respect: bool) -> Tuple[Optional[RobotFileParser], List[str]]:
+async def build_robots(client: httpx.AsyncClient, start_url: str, respect: bool) -> Tuple[Optional[Protego], List[str]]:
     if not respect:
         return None, []
     p = urlparse(start_url)
@@ -577,9 +577,7 @@ async def build_robots(client: httpx.AsyncClient, start_url: str, respect: bool)
     text = await fetch_text(client, robots_url, MAX_BYTES_PER_SITEMAP)
     if not text:
         return None, []
-    parser = RobotFileParser()
-    parser.set_url(robots_url)
-    parser.parse(text.splitlines())
+    parser = Protego.parse(text)
     sitemaps: List[str] = []
     for line in text.splitlines():
         if line.lower().startswith("sitemap:"):
@@ -589,11 +587,11 @@ async def build_robots(client: httpx.AsyncClient, start_url: str, respect: bool)
     return parser, sitemaps
 
 
-def robots_allowed(parser: Optional[RobotFileParser], url: str) -> bool:
+def robots_allowed(parser: Optional[Protego], url: str) -> bool:
     if not parser:
         return True
     try:
-        return parser.can_fetch(USER_AGENT, url)
+        return parser.can_fetch(url, USER_AGENT)
     except Exception:
         return True
 
