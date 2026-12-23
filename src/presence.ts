@@ -191,7 +191,20 @@ export function buildQuerySpecs(
   // to pick providers to answer these, which is what Recommendation measures.
   // Branded questions only show whether AI describes the brand correctly.
   const cat = clip(String(intelligence.category || '').replace(/[.?!]+$/, '').trim(), 60);
-  const probs = (intelligence.buyerProblems || []).map(x => clip(String(x).replace(/[.?!]+$/, '').trim(), 80)).filter(Boolean);
+  // Problems come back either as phrases ("pipeline that stalls") or as a buyer's
+  // own sentence ("We're not getting ROI from our platform and need help").
+  // Keep the first clause, and word the question to suit each form.
+  const probList = (intelligence.buyerProblems || []).map(x => {
+    let t = String(x).trim().replace(/[.?!]+$/, '');
+    t = t.split(/\s+and\s+(?:need|want|are looking|don't know)\b|,\s+|;\s+/i)[0].trim();
+    const said = /^(we|we're|we've|our|i|i'm|my)\b/i.test(t);
+    return { text: said ? t.charAt(0).toUpperCase() + t.slice(1) : t.charAt(0).toLowerCase() + t.slice(1), said };
+  }).filter(x => x.text.length > 8).slice(0, 5);
+  const probs = probList.map(x => x.text);
+  const ask = (i: number, p: string, phrase: (t: string) => string, said: (t: string) => string) => {
+    const x = probList[i % Math.max(1, probList.length)];
+    return x.said ? `I'm ${an(p)} ${p}. ${said(x.text)}` : phrase(x.text);
+  };
   const yrNow = new Date().getFullYear();
   const an = (w: string) => (/^[aeiou]/i.test(w) ? 'an' : 'a');
   // "agency" -> "agencies", "VP of Marketing" -> "VPs of Marketing".
@@ -202,13 +215,12 @@ export function buildQuerySpecs(
     if (/(s|x|z|ch|sh)$/i.test(w)) return w + 'es';
     return w + 's';
   };
-  const prob = (i: number) => probs[i % Math.max(1, probs.length)] || '';
   const unbranded: Record<string, (p: string) => string[]> = !cat ? {} : {
     unaware: (p) => [
-      probs[0] ? `How can ${an(p)} ${p} fix ${prob(0)}?` : `What should ${an(p)} ${p} do about stalled revenue growth?`,
-      probs[1] ? `Who can help ${an(p)} ${p} with ${prob(1)}?` : `Who can help ${an(p)} ${p} hit revenue goals?`,
-      probs[2] ? `What firms help with ${prob(2)}?` : `What kind of firm helps ${an(p)} ${p}?`,
-      `What kind of outside help solves ${prob(0) || 'this'} for ${an(p)} ${p}?`,
+      probs[0] ? ask(0, p, t => `How can ${an(p)} ${p} fix ${t}?`, t => `${t}. How do we fix it?`) : `What should ${an(p)} ${p} do about stalled revenue growth?`,
+      probs[1] ? ask(1, p, t => `Who can help ${an(p)} ${p} with ${t}?`, t => `${t}. Who can help?`) : `Who can help ${an(p)} ${p} hit revenue goals?`,
+      probs[2] ? ask(2, p, t => `What firms help ${plural(p)} with ${t}?`, t => `${t}. What kind of firm helps with this?`) : `What kind of firm helps ${an(p)} ${p}?`,
+      probs[3] ? ask(3, p, t => `Who helps ${plural(p)} with ${t}?`, t => `${t}. Who should we talk to?`) : `What kind of outside help does ${an(p)} ${p} need to grow revenue?`,
     ],
     aware: (p) => [
       `What does ${an(cat)} ${cat} do for ${an(p)} ${p}?`,
