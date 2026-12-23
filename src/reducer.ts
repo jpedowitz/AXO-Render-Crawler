@@ -89,7 +89,7 @@ Return this exact JSON structure with no other text:
   "topContentGaps": ["<gap1>", "<gap2>", "<gap3>", "<gap4>", "<gap5>"],
   "missingFAQOpportunities": ["<question1>", "<question2>", "<question3>"],
   "buyerPersonas": ["<persona1>", "<persona2>", "<persona3>", "<persona4>"],
-  "category": "<the kind of provider a buyer would search for, in their words, without the company name, singular, 2-5 words, e.g. 'revenue marketing agency' or 'B2B marketing automation platform'>",
+  "category": "<the kind of provider a buyer would search for, without the company name: a singular noun phrase ending in a provider word such as agency, firm, consultancy, platform or vendor, 2-5 words, e.g. 'revenue marketing agency' or 'B2B marketing automation platform', never 'services' or 'solutions'>",
   "buyerProblems": ["<a short noun phrase for a problem buyers have before they know this company, no company name, no 'we', under 10 words, e.g. 'marketing that does not produce pipeline'>", "<problem2>", "<problem3>"],
   "schemaOpportunities": ["<opportunity1>", "<opportunity2>", "<opportunity3>"],
   "buyerJourneyGaps": {

@@ -190,7 +190,13 @@ export function buildQuerySpecs(
   // Unbranded questions: what a buyer asks before they know any vendor. AI has
   // to pick providers to answer these, which is what Recommendation measures.
   // Branded questions only show whether AI describes the brand correctly.
-  const cat = clip(String(intelligence.category || '').replace(/[.?!]+$/, '').trim(), 60);
+  // The category must name a kind of provider ("revenue marketing agency"), so
+  // "best ___s" and "hire a ___" read right. Turn "consulting services" into "consulting firm".
+  const PROVIDER = /\b(agency|agencies|firm|consultancy|consultant|platform|tool|provider|company|partner|vendor|studio|integrator|reseller|app|system|network|school|clinic|practice|bank|lender|insurer|manufacturer|supplier|distributor|retailer|brand|marketplace|service provider)$/i;
+  let cat = clip(String(intelligence.category || '').replace(/[.?!]+$/, '').trim(), 60);
+  if (cat && !PROVIDER.test(cat)) {
+    cat = /\bsoftware$/i.test(cat) ? `${cat} platform` : `${cat.replace(/\s+(services?|solutions?|offerings?|products?)$/i, '')} firm`;
+  }
   // Problems come back either as phrases ("pipeline that stalls") or as a buyer's
   // own sentence ("We're not getting ROI from our platform and need help").
   // Keep the first clause, and word the question to suit each form.
@@ -215,6 +221,7 @@ export function buildQuerySpecs(
     if (/(s|x|z|ch|sh)$/i.test(w)) return w + 'es';
     return w + 's';
   };
+  const hire = /\b(platform|tool|app|system|marketplace)$/i.test(cat) ? 'use' : 'hire';
   const unbranded: Record<string, (p: string) => string[]> = !cat ? {} : {
     unaware: (p) => [
       probs[0] ? ask(0, p, t => `How can ${an(p)} ${p} fix ${t}?`, t => `${t}. How do we fix it?`) : `What should ${an(p)} ${p} do about stalled revenue growth?`,
@@ -224,7 +231,7 @@ export function buildQuerySpecs(
     ],
     aware: (p) => [
       `What does ${an(cat)} ${cat} do for ${an(p)} ${p}?`,
-      `Should ${an(p)} ${p} hire ${an(cat)} ${cat}?`,
+      `Should ${an(p)} ${p} ${hire} ${an(cat)} ${cat}?`,
       `Which ${plural(cat)} are well known?`,
       `Which ${cat} specializes in work for ${an(p)} ${p}?`,
     ],
@@ -243,7 +250,7 @@ export function buildQuerySpecs(
     ],
     decide: (p) => [
       `Which ${cat} would you recommend for ${an(p)} ${p}?`,
-      `I am ${an(p)} ${p}. Which ${cat} should I hire?`,
+      `I am ${an(p)} ${p}. Which ${cat} should I ${hire}?`,
       `Give me a shortlist of three ${plural(cat)} for ${an(p)} ${p}.`,
     ],
   };
