@@ -321,7 +321,7 @@ export function buildReport(args: {
   crawlPageCount?: number;
   presence?: PresenceReportFields | null;          // REAL measured presence
   observations?: PresenceObservation[];            // raw, for the audit appendix
-  specs?: Array<{ id: string; stage: string; persona: string; q: string }>; // the questions actually asked
+  specs?: Array<{ id: string; stage: string; persona: string; q: string; branded?: boolean }>; // the questions actually asked
 }) {
   const bestData = args.llmPanel.find(r => r.ok && r.data && Object.keys(r.data).length)?.data || {};
 
@@ -329,6 +329,8 @@ export function buildReport(args: {
     companyName: bestData.companyName || '',
     companySummary: bestData.companySummary || '',
     buyerPersonas: bestData.buyerPersonas || [],
+    category: bestData.category || '',
+    buyerProblems: bestData.buyerProblems || [],
     topContentGaps: bestData.topContentGaps || [],
     missingFAQOpportunities: bestData.missingFAQOpportunities || [],
     buyerJourneyGaps: bestData.buyerJourneyGaps || {},
@@ -415,7 +417,7 @@ export function buildReport(args: {
     })),
     // The exact questions sent to the engines. The appendix renders these
     // (with per-engine results from queryAudit) instead of the fallback bank.
-    questions: (args.specs || []).map(s => ({ id: s.id, stage: s.stage, persona: s.persona, q: s.q })),
+    questions: (args.specs || []).map(s => ({ id: s.id, stage: s.stage, persona: s.persona, q: s.q, branded: s.branded !== false })),
 
     clusters,
     // fallback display list only; appendix should render from queryAudit when present

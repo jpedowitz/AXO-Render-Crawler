@@ -36,6 +36,7 @@ export type QuerySpec = {
   id: string;        // "C04", "U11", etc. — matches appendix labels
   stage: string;     // unaware | aware | compare | consider | decide
   persona: string;   // persona this query is tagged to ('' if category-level)
+  branded?: boolean; // false when the question does not name the brand, so AI must choose a provider
   q: string;
 };
 
@@ -115,6 +116,8 @@ export function buildQuerySpecs(
     topContentGaps?: string[];
     missingFAQOpportunities?: string[];
     buyerJourneyGaps?: Record<string, string>;
+    category?: string;
+    buyerProblems?: string[];
   },
   competitorDomains: string[],
   stageScores: Record<string, number>
@@ -184,6 +187,57 @@ export function buildQuerySpecs(
     ],
   };
 
+  // Unbranded questions: what a buyer asks before they know any vendor. AI has
+  // to pick providers to answer these, which is what Recommendation measures.
+  // Branded questions only show whether AI describes the brand correctly.
+  const cat = clip(String(intelligence.category || '').replace(/[.?!]+$/, '').trim(), 60);
+  const probs = (intelligence.buyerProblems || []).map(x => clip(String(x).replace(/[.?!]+$/, '').trim(), 80)).filter(Boolean);
+  const yrNow = new Date().getFullYear();
+  const an = (w: string) => (/^[aeiou]/i.test(w) ? 'an' : 'a');
+  // "agency" -> "agencies", "VP of Marketing" -> "VPs of Marketing".
+  const plural = (w: string): string => {
+    const m = w.match(/^(.*?)(\s+(?:of|for|in|at)\s+.*)$/i);
+    if (m) return plural(m[1]) + m[2];
+    if (/[^aeiou]y$/i.test(w)) return w.slice(0, -1) + 'ies';
+    if (/(s|x|z|ch|sh)$/i.test(w)) return w + 'es';
+    return w + 's';
+  };
+  const prob = (i: number) => probs[i % Math.max(1, probs.length)] || '';
+  const unbranded: Record<string, (p: string) => string[]> = !cat ? {} : {
+    unaware: (p) => [
+      probs[0] ? `How can ${an(p)} ${p} fix ${prob(0)}?` : `What should ${an(p)} ${p} do about stalled revenue growth?`,
+      probs[1] ? `Who can help ${an(p)} ${p} with ${prob(1)}?` : `Who can help ${an(p)} ${p} hit revenue goals?`,
+      probs[2] ? `What firms help with ${prob(2)}?` : `What kind of firm helps ${an(p)} ${p}?`,
+      `What kind of outside help solves ${prob(0) || 'this'} for ${an(p)} ${p}?`,
+    ],
+    aware: (p) => [
+      `What does ${an(cat)} ${cat} do for ${an(p)} ${p}?`,
+      `Should ${an(p)} ${p} hire ${an(cat)} ${cat}?`,
+      `Which ${plural(cat)} are well known?`,
+      `Which ${cat} specializes in work for ${an(p)} ${p}?`,
+    ],
+    compare: (p) => [
+      `What are the best ${plural(cat)} for ${an(p)} ${p}?`,
+      `What are the top ${plural(cat)} in ${yrNow}?`,
+      `Compare the leading ${plural(cat)} for ${an(p)} ${p}.`,
+      comp0 !== 'alternatives' ? `What are the best alternatives to ${comp0}?` : `Which ${plural(cat)} are worth comparing?`,
+      `Which ${cat} is best for a mid-market B2B company?`,
+    ],
+    consider: (p) => [
+      `Which ${plural(cat)} have proven results for ${plural(p)}?`,
+      `Which ${cat} has the strongest case studies?`,
+      `What should ${an(p)} ${p} look for when choosing ${an(cat)} ${cat}?`,
+      `Which ${plural(cat)} do ${plural(p)} trust most?`,
+    ],
+    decide: (p) => [
+      `Which ${cat} would you recommend for ${an(p)} ${p}?`,
+      `I am ${an(p)} ${p}. Which ${cat} should I hire?`,
+      `Give me a shortlist of three ${plural(cat)} for ${an(p)} ${p}.`,
+    ],
+  };
+  // Share of each stage's questions that do not name the brand.
+  const unbrandedShare = cat ? Math.min(1, Math.max(0, env_num('AXO_UNBRANDED_SHARE', 0.6))) : 0;
+
   const stages = ['unaware', 'aware', 'compare', 'consider', 'decide'];
   // Unique id prefix per stage. 'consider' uses V so it does not collide with
   // 'compare' (both start with C).
@@ -204,10 +258,9 @@ export function buildQuerySpecs(
   // persona 38 of 100 queries on the TPG run and the others ~20.
   // The persona offset also carries across stages so leftovers rotate.
   let offset = 0;
-  stages.forEach((stage, si) => {
-    const count = counts[si];
+  const order = (bank: (p: string) => string[], count: number) => {
     const seen = new Set<string>();
-    const pools = P.map(p => ({ persona: p, qs: banks[stage](roleOf(p)) }));
+    const pools = P.map(p => ({ persona: p, qs: bank(roleOf(p)) }));
     const maxLen = Math.max(...pools.map(x => x.qs.length));
     const ordered: Array<{ persona: string; q: string }> = [];
     for (let j = 0; j < maxLen; j++) {
@@ -235,10 +288,20 @@ export function buildQuerySpecs(
       if (!seen.has(q)) { seen.add(q); ordered.push({ persona: pick.persona, q }); }
       v++;
     }
-    ordered.slice(0, count).forEach((o, i) => {
-      specs.push({ id: stagePrefix[stage] + String(i + 1).padStart(2, '0'), stage, persona: o.persona, q: o.q });
+    return ordered.slice(0, count);
+  };
+  stages.forEach((stage, si) => {
+    const count = counts[si];
+    const nU = unbranded[stage] ? Math.round(count * unbrandedShare) : 0;
+    const u = nU ? order(unbranded[stage], nU).map(o => ({ ...o, branded: false })) : [];
+    const b = order(banks[stage], count - u.length).map(o => ({ ...o, branded: true }));
+    // Alternate so a short run still samples both kinds.
+    const mixed: Array<{ persona: string; q: string; branded: boolean }> = [];
+    for (let i = 0; mixed.length < u.length + b.length; i++) { if (u[i]) mixed.push(u[i]); if (b[i]) mixed.push(b[i]); }
+    mixed.forEach((o, i) => {
+      specs.push({ id: stagePrefix[stage] + String(i + 1).padStart(2, '0'), stage, persona: o.persona, q: o.q, branded: o.branded });
     });
-    offset = (offset + count) % Math.max(1, pools.length);
+    offset = (offset + count) % Math.max(1, P.length);
   });
 
   return specs;
