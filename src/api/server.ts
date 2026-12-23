@@ -3,11 +3,13 @@ import cors from '@fastify/cors';
 import { z } from 'zod';
 import { config, requireConfig } from './config.js';
 import { createJob, getJobResults, getJobStatus } from './jobService.js';
+import { requireApiKey } from './apiKey.js';
 
 requireConfig();
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
+requireApiKey(app);
 
 const createJobSchema = z.object({
   url: z.string().min(3),
