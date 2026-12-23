@@ -406,7 +406,12 @@ export function buildReport(args: {
       id: o.queryId, stage: o.stage, persona: o.persona, engine: o.engine,
       mode: o.mode, ok: o.ok, brandPresent: o.brandPresent, brandCited: o.brandCited,
       prominence: o.prominence, competitorsNamed: o.competitorsNamed,
-      scored: !presence || presence.enginesUsed.includes(o.engine),
+      competitorResults: o.competitorResults || [],
+      answer: o.ok ? o.answerExcerpt : '',
+      citedUrls: (o.citedUrls || []).slice(0, 8),
+      error: o.ok ? undefined : String(o.error || '').slice(0, 160),
+      // A failed call is never a scored answer, even on an engine that is scored overall.
+      scored: o.ok && (!presence || presence.enginesUsed.includes(o.engine)),
     })),
     // The exact questions sent to the engines. The appendix renders these
     // (with per-engine results from queryAudit) instead of the fallback bank.

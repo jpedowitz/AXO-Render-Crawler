@@ -50,7 +50,10 @@ export type PresenceObservation = {
   citedUrls: string[];       // real citation URLs (retrieval engines only)
   brandCited: boolean;       // a citedUrl host belongs to the brand
   competitorsNamed: string[];// competitor names/domains found in answer/citations
-  answerExcerpt: string;     // audit trail — first ~240 chars of the answer
+  // Competitors measured the same way as the brand: named, how early, cited.
+  competitorResults: Array<{ name: string; present: boolean; prominence: number; cited: boolean }>;
+  answerExcerpt: string;     // the answer text, up to EXCERPT_CHARS, so callers can classify standing
+  attempts?: number;         // calls made, including rate-limit retries
   ok: boolean;
   error?: string;
   ms: number;
@@ -397,6 +400,7 @@ function detect(
   competitors: Array<{ name: string; domain: string }>
 ): {
   brandPresent: boolean; prominence: number; brandCited: boolean; competitorsNamed: string[];
+  competitorResults: Array<{ name: string; present: boolean; prominence: number; cited: boolean }>;
 } {
   const text = answer.text || '';
   const lower = text.toLowerCase();
@@ -423,19 +427,25 @@ function detect(
     return h === brand.domain || h.endsWith('.' + brand.domain) || h.includes(brandRoot);
   });
 
-  const competitorsNamed = competitors
-    .filter(c => {
-      const root = c.domain.split('.')[0];
-      const inText = buildMatcher(c.name).test(text) || buildMatcher(root).test(text);
-      const inCites = answer.citedUrls.some(u => {
-        const h = hostOf(u);
-        return h === c.domain || h.endsWith('.' + c.domain) || h.includes(root);
-      });
-      return inText || inCites;
-    })
-    .map(c => c.name);
+  // Each competitor is scored on the same rules as the brand.
+  const competitorResults = competitors.map(c => {
+    const root = c.domain.split('.')[0];
+    const present = buildMatcher(c.name).test(text) || buildMatcher(root).test(text);
+    let cProminence = 0;
+    if (present) {
+      const idx = Math.min(...[lower.indexOf(c.name.toLowerCase()), lower.indexOf(root.toLowerCase())].filter(i => i >= 0));
+      const frac = text.length && Number.isFinite(idx) ? idx / text.length : 1;
+      cProminence = frac <= 0.15 ? 3 : frac <= 0.45 ? 2 : 1;
+    }
+    const cited = answer.citedUrls.some(u => {
+      const h = hostOf(u);
+      return h === c.domain || h.endsWith('.' + c.domain) || h.includes(root);
+    });
+    return { name: c.name, present, prominence: cProminence, cited };
+  });
+  const competitorsNamed = competitorResults.filter(c => c.present || c.cited).map(c => c.name);
 
-  return { brandPresent, prominence, brandCited, competitorsNamed };
+  return { brandPresent, prominence, brandCited, competitorsNamed, competitorResults };
 }
 
 // ── Concurrency pool ──────────────────────────────────────────────────────
@@ -461,6 +471,61 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+// ── Pacing: per-provider limits, interleaving, and rate-limit retries ──────
+
+const EXCERPT_CHARS = env_num('AXO_EXCERPT_CHARS', 1500);
+const PROVIDER_LIMIT: Record<string, number> = {
+  claude: env_num('AXO_LIMIT_CLAUDE', 3),
+  openai: env_num('AXO_LIMIT_OPENAI', 3),
+  perplexity: env_num('AXO_LIMIT_PERPLEXITY', 2),
+  gemini: env_num('AXO_LIMIT_GEMINI', 3),
+};
+
+function semaphore(max: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= max) await new Promise<void>(r => queue.push(r));
+    active++;
+    try { return await fn(); }
+    finally { active--; queue.shift()?.(); }
+  };
+}
+const limiters = new Map<string, ReturnType<typeof semaphore>>();
+function limiterFor(engine: string) {
+  if (!limiters.has(engine)) limiters.set(engine, semaphore(Math.max(1, PROVIDER_LIMIT[engine] ?? 2)));
+  return limiters.get(engine)!;
+}
+
+const RETRYABLE = /\b429\b|rate.?limit|too many requests|overloaded|\b50[234]\b|timeout/i;
+const NOT_RETRYABLE = /credit|quota|billing|insufficient|invalid.*key|unauthori[sz]ed|\b401\b|\b403\b/i;
+
+// Retries rate limits and transient errors with exponential backoff and jitter.
+// Billing and key errors fail at once: retrying cannot fix them.
+export async function withRetry<T>(fn: () => Promise<T>, tries = env_num('AXO_RETRIES', 4)): Promise<T> {
+  let last: unknown;
+  for (let i = 0; i < tries; i++) {
+    try { return await fn(); }
+    catch (err: any) {
+      last = err;
+      const msg = String(err?.message || err);
+      if (NOT_RETRYABLE.test(msg) || !RETRYABLE.test(msg) || i === tries - 1) throw err;
+      const wait = Math.min(20000, 1500 * 2 ** i) + Math.floor(Math.random() * 750);
+      await new Promise(r => setTimeout(r, wait));
+    }
+  }
+  throw last;
+}
+
+export function interleave<T>(items: T[], key: (t: T) => string): T[] {
+  const groups = new Map<string, T[]>();
+  for (const it of items) { const k = key(it); (groups.get(k) || groups.set(k, []).get(k)!).push(it); }
+  const lists = [...groups.values()];
+  const out: T[] = [];
+  for (let i = 0; out.length < items.length; i++) for (const l of lists) if (i < l.length) out.push(l[i]);
+  return out;
+}
+
 // ── Main measurement ──────────────────────────────────────────────────────
 
 export async function measurePresence(args: {
@@ -472,7 +537,7 @@ export async function measurePresence(args: {
   onProgress?: (done: number, total: number) => void;
 }): Promise<PresenceObservation[]> {
   const panel = (args.panel || DEFAULT_PANEL).filter(e => callerFor(e.engine));
-  const concurrency = args.concurrency ?? 6;
+  const concurrency = args.concurrency ?? env_num('AXO_PRESENCE_CONCURRENCY', 8);
   const timeoutMs = config.llmTimeoutMs ?? 25000;
 
   // Build the full task list: (query × engine), honoring per-engine sampling.
@@ -487,10 +552,15 @@ export async function measurePresence(args: {
     for (const idx of picked) tasks.push({ spec: args.specs[idx], engine });
   }
 
+  // Interleave engines so no provider gets a burst, and cap each provider's
+  // parallel calls separately (Perplexity rate-limited 60 of 100 calls when it
+  // received all six slots at once).
+  const ordered = interleave(tasks, t => t.engine.engine);
+
   let done = 0;
   const total = tasks.length;
 
-  const observations = await pool(tasks, concurrency, async ({ spec, engine }): Promise<PresenceObservation> => {
+  const observations = await pool(ordered, concurrency, async ({ spec, engine }): Promise<PresenceObservation> => {
     const start = Date.now();
     const base = {
       queryId: spec.id, stage: spec.stage, persona: spec.persona,
@@ -498,7 +568,8 @@ export async function measurePresence(args: {
     };
     try {
       const caller = callerFor(engine.engine)!;
-      const answer = await withTimeout(caller(spec.q), timeoutMs);
+      let attempts = 0;
+      const answer = await limiterFor(engine.engine)(() => withRetry(() => { attempts++; return withTimeout(caller(spec.q), timeoutMs); }));
       // An engine that returns nothing did not answer. Count it as a failed
       // call (excluded from scoring), never as a measured "brand not found".
       if (!String(answer.text || '').trim() && !answer.citedUrls.length) {
@@ -513,7 +584,9 @@ export async function measurePresence(args: {
         citedUrls: answer.citedUrls,
         brandCited: d.brandCited,
         competitorsNamed: d.competitorsNamed,
-        answerExcerpt: (answer.text || '').slice(0, 240),
+        competitorResults: d.competitorResults,
+        answerExcerpt: (answer.text || '').slice(0, EXCERPT_CHARS),
+        attempts,
         ok: true,
         ms: Date.now() - start,
       };
@@ -522,7 +595,7 @@ export async function measurePresence(args: {
       return {
         ...base,
         brandPresent: false, prominence: 0, citedUrls: [], brandCited: false,
-        competitorsNamed: [], answerExcerpt: '',
+        competitorsNamed: [], competitorResults: [], answerExcerpt: '',
         ok: false, error: err?.message || String(err), ms: Date.now() - start,
       };
     }
