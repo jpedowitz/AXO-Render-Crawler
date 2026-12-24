@@ -557,17 +557,18 @@ function detect(
 
   // Each competitor is scored on the same rules as the brand.
   const competitorResults = competitors.map(c => {
-    const root = c.domain.split('.')[0];
-    const present = buildMatcher(c.name).test(text) || buildMatcher(root).test(text);
+    // No domain (a competitor entered by name only): match the name alone, never an empty root.
+    const root = c.domain ? c.domain.split('.')[0] : '';
+    const present = buildMatcher(c.name).test(text) || (root.length >= 3 && buildMatcher(root).test(text));
     let cProminence = 0;
     if (present) {
-      const idx = Math.min(...[lower.indexOf(c.name.toLowerCase()), lower.indexOf(root.toLowerCase())].filter(i => i >= 0));
+      const idx = Math.min(...[lower.indexOf(c.name.toLowerCase()), root ? lower.indexOf(root.toLowerCase()) : -1].filter(i => i >= 0));
       const frac = text.length && Number.isFinite(idx) ? idx / text.length : 1;
       cProminence = frac <= 0.15 ? 3 : frac <= 0.45 ? 2 : 1;
     }
-    const cited = answer.citedUrls.some(u => {
+    const cited = !!c.domain && answer.citedUrls.some(u => {
       const h = hostOf(u);
-      return h === c.domain || h.endsWith('.' + c.domain) || h.includes(root);
+      return h === c.domain || h.endsWith('.' + c.domain) || (root.length >= 3 && h.includes(root));
     });
     return { name: c.name, present, prominence: cProminence, cited };
   });
