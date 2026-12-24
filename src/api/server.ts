@@ -13,7 +13,7 @@ requireApiKey(app);
 
 const createJobSchema = z.object({
   url: z.string().min(3),
-  competitors: z.array(z.string()).optional(),
+  competitors: z.array(z.string().max(200)).max(50).optional(),
   personas: z.array(z.string()).optional(),
   maxPages: z.number().int().min(25).max(50000).optional(),
   depth: z.number().int().min(1).max(10).optional(),

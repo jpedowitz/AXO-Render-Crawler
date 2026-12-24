@@ -5,7 +5,7 @@ import { config } from '../config.js';
 
 export type CreateJobInput = {
   url: string;
-  competitors?: string[];
+  competitors?: unknown[];
   personas?: string[];
   maxPages?: number;
   depth?: number;
@@ -23,13 +23,39 @@ export function normalizeUrl(input: string): { startUrl: string; domain: string 
   return { startUrl: url, domain };
 }
 
+/**
+ * Competitors arrive as a name ("Winning By Design"), a domain ("etumos.com") or both
+ * ("Winning By Design (winningbydesign.com)"). Names are matched in AI answers; only entries
+ * with a domain are crawled. A bad entry is skipped instead of failing the job.
+ */
+export type Competitor = { name: string; domain: string | null };
+export function parseCompetitors(list: unknown[], max = 20): Competitor[] {
+  const out: Competitor[] = [];
+  for (const raw of list) {
+    const text = String(raw ?? '').trim().slice(0, 120);
+    if (!text) continue;
+    const both = text.match(/^(.+?)\s*\(([^()\s]+\.[^()\s]+)\)$/);
+    let name = text, domain: string | null = null;
+    if (both) { name = both[1].trim(); domain = both[2]; }
+    else if (/^[^\s]+\.[a-z]{2,}(\/.*)?$/i.test(text.replace(/^https?:\/\//i, ''))) { domain = text; name = ''; }
+    if (domain) {
+      try { domain = normalizeUrl(domain).domain; } catch { domain = null; }
+    }
+    if (!name) name = domain ? domain.split('.')[0] : '';
+    if (!name || out.some(c => c.name.toLowerCase() === name.toLowerCase())) continue;
+    out.push({ name, domain });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 export async function createJob(input: CreateJobInput) {
   const { startUrl, domain } = normalizeUrl(input.url);
   const id = `axo_${Date.now()}_${nanoid(8)}`;
   const maxPages = Math.min(Math.max(Number(input.maxPages || config.defaultMaxPages), 25), 50000);
   const competitorLimit = config.defaultCompetitorPages;
   const depth = Math.min(Math.max(Number(input.depth || 4), 1), 10);
-  const competitors = (input.competitors || []).slice(0, 5).map(c => normalizeUrl(c).domain);
+  const competitors = parseCompetitors(input.competitors || []);
   const personas = (input.personas || []).slice(0, 10).map(String);
 
   if (!input.forceRefresh) {
