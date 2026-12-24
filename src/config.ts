@@ -10,6 +10,7 @@ export const config = {
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   perplexityApiKey: process.env.PERPLEXITY_API_KEY || '',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
+  xaiApiKey: process.env.XAI_API_KEY || '',
   // ── Crawl depth ────────────────────────────────────────────────────
   // Raised from 250 → 2000 so large sites (10k+ pages) have their full
   // AEO-relevant corpus captured. The crawler prioritizes solutions,

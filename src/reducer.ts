@@ -11,6 +11,8 @@ export function reducePages(pages: CrawledPage[]) {
   const prioritizedPages = sorted.slice(0, 50);
   const changedPages = pages.filter(p => p.changed === true);
   const unchangedPages = pages.filter(p => p.changed === false);
+  // Pages whose own HTML already carries FAQPage schema, so no one recommends adding it there.
+  const faqSchemaPages = pages.filter(p => p.signals.includes('faq_schema')).map(p => ({ url: p.url, title: p.title }));
   return {
     pagesFetched: pages.length,
     pagesFailed: 0,
@@ -23,6 +25,7 @@ export function reducePages(pages: CrawledPage[]) {
     gapPages,
     typeDistribution,
     topSignals,
+    faqSchemaPages,
     avgAeoSignal,
     highAeo: pages.filter(p => p.aeoSignal >= 7).length,
     midAeo: pages.filter(p => p.aeoSignal >= 4 && p.aeoSignal < 7).length,
@@ -67,7 +70,9 @@ export function buildCompactPrompt(domain: string, summary: ReturnType<typeof re
   return `You are an AEO/AXO readiness scorer. Analyze this website crawl data and return ONLY a JSON object with no markdown, no explanation, no code fences, just raw JSON starting with { and ending with }.
 
 Domain: ${domain}
-Pages fetched: ${summary.pagesFetched}
+${summary.faqSchemaPages.length ? `Pages that ALREADY have FAQPage schema (${summary.faqSchemaPages.length} of ${summary.pagesFetched} crawled). Never recommend adding FAQ schema to these; suggest better questions or answers instead:
+${summary.faqSchemaPages.slice(0, 40).map(p => `- ${p.url}`).join('\n')}
+` : ''}Pages fetched: ${summary.pagesFetched}
 Avg AEO signal: ${summary.avgAeoSignal}
 High AEO pages: ${summary.highAeo}
 Mid AEO pages: ${summary.midAeo}
@@ -98,4 +103,21 @@ Return this exact JSON structure with no other text:
     "decision": "<gap>"
   }
 }`;
+}
+
+/**
+ * Removes AI-written suggestions to add FAQ schema to a page that already has it.
+ * The summary model sees only a sample of pages, so its advice is checked against every crawled page.
+ */
+export function dropFaqSchemaAdviceForPagesThatHaveIt(items: unknown, faqPages: { url: string; title: string }[]): string[] {
+  const list = Array.isArray(items) ? items.map(i => String(i)) : [];
+  if (!faqPages.length) return list;
+  const paths = faqPages.map(p => { try { return new URL(p.url).pathname.replace(/\/+$/, '').toLowerCase(); } catch { return ''; } }).filter(p => p.length > 1);
+  const titles = faqPages.map(p => p.title.split(/[|\-–]/)[0].trim().toLowerCase()).filter(t => t.length >= 8);
+  return list.filter(item => {
+    const t = item.toLowerCase();
+    if (!/faq/.test(t) || !/schema|structured data|markup/.test(t)) return true;
+    const namesPage = paths.some(p => t.includes(p)) || titles.some(x => t.includes(x));
+    return !namesPage;
+  });
 }

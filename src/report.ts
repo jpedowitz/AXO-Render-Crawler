@@ -1,4 +1,4 @@
-import type { reducePages } from './reducer.js';
+import { type reducePages, dropFaqSchemaAdviceForPagesThatHaveIt } from './reducer.js';
 import type { EngineResult } from './llm.js';
 import type { CitationSimulation } from './citation.js';
 import {
@@ -331,11 +331,11 @@ export function buildReport(args: {
     buyerPersonas: bestData.buyerPersonas || [],
     category: bestData.category || '',
     buyerProblems: bestData.buyerProblems || [],
-    topContentGaps: bestData.topContentGaps || [],
+    topContentGaps: dropFaqSchemaAdviceForPagesThatHaveIt(bestData.topContentGaps, args.summary.faqSchemaPages || []),
     missingFAQOpportunities: bestData.missingFAQOpportunities || [],
     buyerJourneyGaps: bestData.buyerJourneyGaps || {},
-    quickWins: bestData.quickWins || [],
-    schemaOpportunities: bestData.schemaOpportunities || [],
+    quickWins: dropFaqSchemaAdviceForPagesThatHaveIt(bestData.quickWins, args.summary.faqSchemaPages || []),
+    schemaOpportunities: dropFaqSchemaAdviceForPagesThatHaveIt(bestData.schemaOpportunities, args.summary.faqSchemaPages || []),
   };
 
   const competitorSummaries = (args.competitorSummaries || []).filter(c => c.domain && c.score != null);

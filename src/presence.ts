@@ -74,6 +74,7 @@ export const DEFAULT_PANEL: EngineConfig[] = [
   { engine: 'openai',     mode: 'retrieval', sample: 1.0 },
   { engine: 'perplexity', mode: 'retrieval', sample: 1.0 },
   { engine: 'gemini',     mode: 'retrieval', sample: 1.0 },
+  { engine: 'grok',       mode: 'retrieval', sample: 1.0 },  // runs only when XAI_API_KEY is set
 ];
 
 // ── Text helpers ──────────────────────────────────────────────────────
@@ -403,6 +404,50 @@ async function askPerplexity(q: string): Promise<RawAnswer> {
   return perplexityAsk({ input: q, instructions: ASK_SYSTEM, maxOutputTokens: 800 });
 }
 
+// Grok: xAI Responses API with the server-side web_search tool (Dec 2026 docs moved to
+// docs.grok.com, API host api.grok.com; api.x.ai is tried if the new host is unreachable).
+const GROK_MODEL = process.env.XAI_MODEL || 'grok-4.3';
+async function askGrok(q: string): Promise<RawAnswer> {
+  const body = JSON.stringify({
+    model: GROK_MODEL,
+    instructions: ASK_SYSTEM,
+    input: [{ role: 'user', content: q }],
+    tools: [{ type: 'web_search' }],
+    include: ['no_inline_citations'],
+    max_output_tokens: 800,
+  });
+  const headers = { Authorization: `Bearer ${config.xaiApiKey}`, 'Content-Type': 'application/json' };
+  let resp: Response | null = null;
+  let lastErr: unknown = null;
+  for (const host of ['https://api.grok.com', 'https://api.x.ai']) {
+    try {
+      resp = await fetch(`${host}/v1/responses`, { method: 'POST', headers, body });
+      if (resp.status !== 404) break;
+    } catch (e) { lastErr = e; resp = null; }
+  }
+  if (!resp) throw new Error(`Grok API unreachable: ${String(lastErr)}`);
+  const json: any = await resp.json().catch(() => ({}));
+  // Like Gemini: a failed call must be excluded from scoring, never read as "not found".
+  if (!resp.ok || json.error) {
+    const msg = typeof json.error === 'string' ? json.error : json.error?.message;
+    throw new Error(`Grok API error: ${msg || resp.status}`);
+  }
+  const citedUrls = new Set<string>();
+  const parts: string[] = [];
+  for (const item of json.output || []) {
+    if (item?.type !== 'message') continue;
+    for (const c of item.content || []) {
+      if (c?.type !== 'output_text') continue;
+      parts.push(String(c.text || ''));
+      for (const a of c.annotations || []) if (a?.type === 'url_citation' && a.url) citedUrls.add(String(a.url));
+    }
+  }
+  for (const u of json.citations || []) if (typeof u === 'string') citedUrls.add(u);
+  const text = parts.join('\n') || String(json.output_text || '');
+  if (!text) throw new Error('Grok API returned no answer text');
+  return { text, citedUrls: [...citedUrls] };
+}
+
 async function askGemini(q: string): Promise<RawAnswer> {
   // gemini-2.5-flash had a shutdown date of June 17 2026 (Google's own
   // deprecations page) — it may already be off. gemini-3.5-flash is the
@@ -459,6 +504,7 @@ function callerFor(engine: string): ((q: string) => Promise<RawAnswer>) | null {
     case 'openai':     return config.openaiApiKey ? askOpenAI : null;
     case 'perplexity': return config.perplexityApiKey ? askPerplexity : null;
     case 'gemini':     return config.geminiApiKey ? askGemini : null;
+    case 'grok':       return config.xaiApiKey ? askGrok : null;
     default:           return null;
   }
 }
@@ -561,6 +607,7 @@ const PROVIDER_LIMIT: Record<string, number> = {
   openai: env_num('AXO_LIMIT_OPENAI', 3),
   perplexity: env_num('AXO_LIMIT_PERPLEXITY', 2),
   gemini: env_num('AXO_LIMIT_GEMINI', 3),
+  grok: env_num('AXO_LIMIT_GROK', 2),
 };
 
 function semaphore(max: number) {
