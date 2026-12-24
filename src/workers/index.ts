@@ -354,10 +354,13 @@ async function runDiagnostic(jobId: string) {
     llmPanel.find(r => r.ok && r.data)?.data || {};
 
   // ── Phase 3: Competitor discovery ────────────────────────────────
-  const userSpecifiedCompetitors: string[] = Array.isArray(job.competitors) ? job.competitors : [];
-  let competitorDomains = userSpecifiedCompetitors;
+  // Older jobs stored domains as strings; newer ones store { name, domain } (domain may be null).
+  const userSpecified: { name: string; domain: string | null }[] = (Array.isArray(job.competitors) ? job.competitors : [])
+    .map((c: any) => typeof c === 'string' ? { name: c.split('.')[0], domain: c.includes('.') ? c : null } : { name: String(c?.name || ''), domain: c?.domain ? String(c.domain) : null })
+    .filter((c: { name: string }) => c.name);
+  let competitorDomains: string[] = userSpecified.filter(c => c.domain).map(c => c.domain as string);
 
-  if (competitorDomains.length === 0) {
+  if (userSpecified.length === 0) {
     await updateJob(jobId, { stage: 'competitor_discovery' });
     const personas: string[] = Array.isArray(bestIntel.buyerPersonas) ? bestIntel.buyerPersonas : [];
     const siteSummary = [
@@ -450,15 +453,18 @@ async function runDiagnostic(jobId: string) {
     (bestIntel.companyName && String(bestIntel.companyName)) ||
     job.domain.split('.')[0];
 
-  const competitorsForDetection = competitorSummaries
-    .filter(c => c.domain && c.domain !== 'unknown')
-    .map(c => ({ name: String(c.domain).split('.')[0], domain: String(c.domain) }));
+  // Every named competitor is looked for in answers, crawled or not; discovered ones by their domain.
+  const competitorsForDetection: { name: string; domain: string }[] = userSpecified.length
+    ? userSpecified.map(c => ({ name: c.name, domain: c.domain || '' }))
+    : competitorSummaries
+        .filter(c => c.domain && c.domain !== 'unknown')
+        .map(c => ({ name: String(c.domain).split('.')[0], domain: String(c.domain) }));
 
   const specs = buildQuerySpecs(
     job.domain,
     Array.isArray(bestIntel.buyerPersonas) ? bestIntel.buyerPersonas : [],
     bestIntel,
-    competitorsForDetection.map(c => c.domain),
+    competitorsForDetection.map(c => c.name),
     stageScoresForQueries
   );
 
