@@ -12,7 +12,39 @@ export type CreateJobInput = {
   includeSubdomains?: boolean;
   metadata?: Record<string, unknown>;
   forceRefresh?: boolean;
+  /** A crawl made elsewhere (for a site whose firewall blocks the engine). The worker uses it instead of crawling. */
+  pages?: unknown[];
 };
+
+/** Crawl files uploaded with a job, used once by the worker and then deleted. */
+export async function ensureUploadTable() {
+  await query(`create table if not exists axo_job_uploads (job_id text primary key, pages jsonb not null, created_at timestamptz not null default now())`);
+}
+
+/** Keeps the fields the pipeline reads, for pages on the job's own domain. */
+export function cleanUploadedPages(list: unknown[], domain: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const p = raw as Record<string, any>;
+    if (!p || typeof p.url !== 'string') continue;
+    let host = '';
+    try { host = new URL(p.url).hostname.toLowerCase().replace(/^www\./, ''); } catch { continue; }
+    if (host !== domain && !host.endsWith('.' + domain)) continue;
+    if (seen.has(p.url)) continue;
+    seen.add(p.url);
+    const str = (v: unknown, n: number) => String(v ?? '').slice(0, n);
+    out.push({
+      url: p.url, title: str(p.title, 200), statusCode: Number(p.statusCode) || 200,
+      contentType: str(p.contentType || 'text/html', 60), wordCount: Number(p.wordCount) || 0,
+      aeoSignal: Number(p.aeoSignal) || 0, signals: Array.isArray(p.signals) ? p.signals.map(String).slice(0, 20) : [],
+      excerpt: str(p.excerpt, 300), contentHash: str(p.contentHash, 64), changed: true,
+      type: str(p.type || 'page', 30), text: str(p.text, 5000),
+      classification: p.classification && typeof p.classification === 'object' ? p.classification : undefined,
+    });
+  }
+  return out;
+}
 
 export function normalizeUrl(input: string): { startUrl: string; domain: string } {
   let url = String(input || '').trim();
@@ -49,6 +81,11 @@ export function parseCompetitors(list: unknown[], max = 20): Competitor[] {
   return out;
 }
 
+/** Queue priority from the caller's metadata.trigger: on-demand runs 1, scheduled refreshes 10. */
+export function jobPriority(metadata?: Record<string, unknown>): number {
+  return String(metadata?.trigger ?? 'manual').toLowerCase() === 'scheduled' ? 10 : 1;
+}
+
 export async function createJob(input: CreateJobInput) {
   const { startUrl, domain } = normalizeUrl(input.url);
   const id = `axo_${Date.now()}_${nanoid(8)}`;
@@ -57,17 +94,38 @@ export async function createJob(input: CreateJobInput) {
   const depth = Math.min(Math.max(Number(input.depth || 4), 1), 10);
   const competitors = parseCompetitors(input.competitors || []);
   const personas = (input.personas || []).slice(0, 10).map(String);
+  const uploaded = input.pages ? cleanUploadedPages(input.pages, domain) : null;
+  if (input.pages && !uploaded?.length) throw new Error(`The crawl file has no pages on ${domain}`);
 
-  if (!input.forceRefresh) {
+  // One active run per domain: a second request (a double click, two tabs, a retry, a refresh
+  // while a crawl is going) joins the run already in flight instead of taking another worker slot.
+  // Running jobs count only while they show progress; the watchdog fails stalled ones.
+  const active = await one<{ id: string }>(
+    `select id from axo_jobs
+     where domain = $1
+       and ((status = 'queued' and created_at > now() - interval '24 hours')
+         or (status = 'running' and updated_at > now() - interval '3 hours'))
+     order by created_at desc
+     limit 1`,
+    [domain]
+  );
+  if (active && !uploaded) {
+    const status = await getJobStatus(active.id);
+    await event(active.id, 'job.joined', { domain, forceRefresh: !!input.forceRefresh });
+    return { ...status, joined: true };
+  }
+
+  if (!input.forceRefresh && !uploaded) {
     const cached = await one<any>(
       `select r.job_id, r.score, r.generated_at, j.domain, j.status, j.stage
        from axo_results r
        join axo_jobs j on j.id = r.job_id
        where j.domain = $1
          and r.generated_at > now() - ($2::text || ' days')::interval
+         and j.max_pages >= $3
        order by r.generated_at desc
        limit 1`,
-      [domain, config.resultCacheTtlDays]
+      [domain, config.resultCacheTtlDays, maxPages]
     );
 
     if (cached) {
@@ -91,8 +149,14 @@ export async function createJob(input: CreateJobInput) {
     [id, domain, startUrl, maxPages, competitorLimit, depth, !!input.includeSubdomains, JSON.stringify(personas), JSON.stringify(competitors), JSON.stringify(input.metadata || {})]
   );
 
-  await event(id, 'job.created', { domain, startUrl, maxPages, competitors, personas });
-  await diagnosticQueue.add('run-diagnostic', { jobId: id }, { jobId: id });
+  if (uploaded) {
+    await ensureUploadTable();
+    await query(`insert into axo_job_uploads (job_id, pages) values ($1,$2)`, [id, JSON.stringify(uploaded)]);
+  }
+  await event(id, 'job.created', { domain, startUrl, maxPages, competitors, personas, uploadedPages: uploaded?.length ?? 0 });
+  // Runs someone is waiting on go ahead of scheduled refreshes (BullMQ: lower number runs first).
+  // Every job gets a priority, because BullMQ runs unprioritized jobs before prioritized ones.
+  await diagnosticQueue.add('run-diagnostic', { jobId: id }, { jobId: id, priority: jobPriority(input.metadata) });
   return getJobStatus(id);
 }
 

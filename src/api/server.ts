@@ -7,7 +7,8 @@ import { requireApiKey } from './apiKey.js';
 
 requireConfig();
 
-const app = Fastify({ logger: true });
+// Crawl files can be large: 20,000 pages of text runs to tens of megabytes.
+const app = Fastify({ logger: true, bodyLimit: 100 * 1024 * 1024 });
 await app.register(cors, { origin: true });
 requireApiKey(app);
 
@@ -19,7 +20,8 @@ const createJobSchema = z.object({
   depth: z.number().int().min(1).max(10).optional(),
   includeSubdomains: z.boolean().optional(),
   metadata: z.record(z.unknown()).optional(),
-  forceRefresh: z.boolean().optional()
+  forceRefresh: z.boolean().optional(),
+  pages: z.array(z.record(z.unknown())).max(50000).optional()
 });
 
 app.get('/health', async () => ({ ok: true, service: 'axo-api' }));
@@ -27,8 +29,13 @@ app.get('/health', async () => ({ ok: true, service: 'axo-api' }));
 app.post('/axo/jobs', async (req, reply) => {
   const parsed = createJobSchema.safeParse(req.body);
   if (!parsed.success) return reply.code(400).send({ success: false, error: parsed.error.flatten() });
-  const status = await createJob(parsed.data as any);
-  return reply.code(202).send(status);
+  try {
+    const status = await createJob(parsed.data as any);
+    return reply.code(202).send(status);
+  } catch (e: any) {
+    if (parsed.data.pages) return reply.code(400).send({ success: false, error: e?.message || 'Bad crawl file' });
+    throw e;
+  }
 });
 
 app.get('/axo/jobs/:jobId/status', async (req, reply) => {
