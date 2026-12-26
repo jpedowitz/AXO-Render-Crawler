@@ -60,6 +60,7 @@ function isBlockedPage(title: string, html: string, statusCode: number): boolean
     t.includes('just a moment') ||
     t.includes('attention required') ||
     t.includes('checking your browser') ||
+    t.includes('checking browser') ||
     t.includes('enable javascript') ||
     t.includes('please wait') ||
     t === 'error' ||
@@ -290,11 +291,15 @@ async function bfsDiscover(
 }
 
 // ── Fetch a single page ──────────────────────────────────────────────
+// retry is true for failures worth trying again later: a timeout, a dropped connection,
+// 429 (slow down) or a 5xx. A bot wall, a 404 or a non-HTML file is final.
 
-async function fetchPage(url: string, timeoutMs = 8000): Promise<CrawledPage | null> {
+type FetchResult = { page: CrawledPage | null; retry: boolean; throttled?: boolean; waitMs?: number };
+
+async function fetchOnce(url: string, timeoutMs: number): Promise<FetchResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const res = await fetch(url, {
       signal: controller.signal as any,
       headers: {
@@ -304,16 +309,22 @@ async function fetchPage(url: string, timeoutMs = 8000): Promise<CrawledPage | n
       },
       redirect: 'follow',
     });
-    clearTimeout(timer);
+
+    // 429, or a Cloudflare challenge on any status: the site wants us to slow down.
+    if (res.status === 429 || res.headers.get('cf-mitigated') === 'challenge') {
+      const after = Number(res.headers.get('retry-after'));
+      return { page: null, retry: true, throttled: true, waitMs: Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 120000) : undefined };
+    }
+    if (res.status >= 500) return { page: null, retry: true };
 
     const ct = res.headers.get('content-type') || '';
-    if (!ct.includes('html')) return null;
+    if (!ct.includes('html')) return { page: null, retry: false };
 
     const html = await res.text();
     const $ = cheerio.load(html);
     const title = ($('title').first().text() || $('h1').first().text() || url).trim().substring(0, 200);
 
-    if (isBlockedPage(title, html, res.status)) return null;
+    if (isBlockedPage(title, html, res.status)) return { page: null, retry: false };
 
     const { score, signals, excerpt, wordCount, text } = scoreAeo(html, url);
     const contentHash = createHash('md5').update(html.substring(0, 50000)).digest('hex');
@@ -323,24 +334,83 @@ async function fetchPage(url: string, timeoutMs = 8000): Promise<CrawledPage | n
     const aiRel = score >= 6 ? 3 : score >= 4 ? 2 : 1;
 
     return {
-      url, title, statusCode: res.status,
-      contentType: ct.split(';')[0].trim(),
-      wordCount, aeoSignal: score, signals, excerpt, contentHash, changed: true, type, text,
-      classification: {
-        priority, action: score >= 7 ? 'optimize' : 'build', type,
-        trustSignal: score >= 7 ? 1 : 0, commercialIntent: ci, aiRelevance: aiRel,
-        reasons: signals,
+      retry: false,
+      page: {
+        url, title, statusCode: res.status,
+        contentType: ct.split(';')[0].trim(),
+        wordCount, aeoSignal: score, signals, excerpt, contentHash, changed: true, type, text,
+        classification: {
+          priority, action: score >= 7 ? 'optimize' : 'build', type,
+          trustSignal: score >= 7 ? 1 : 0, commercialIntent: ci, aiRelevance: aiRel,
+          reasons: signals,
+        },
       },
     };
   } catch {
-    return null;
+    // Timeout or network error: the server may just be busy.
+    return { page: null, retry: true };
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** Runs fn over items with at most `limit` in flight, stopping new work at the deadline. */
+async function runPool<T>(items: T[], limit: number, deadline: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length && Date.now() < deadline) {
+      const item = items[next++];
+      await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Shared pacing for one crawl. When the site throttles (429 or a bot challenge), every worker
+ * pauses, then requests are spaced further apart; a long run of successes speeds back up.
+ * Sites behind Cloudflare, HubSpot's included, block a crawler that keeps going at full speed.
+ */
+function createPacer() {
+  let gapMs = 0;          // minimum time between request starts
+  let pausedUntil = 0;
+  let nextStart = 0;
+  let okStreak = 0;
+  let throttles = 0;
+  return {
+    async wait() {
+      for (;;) {
+        const now = Date.now();
+        if (now < pausedUntil) { await sleep(pausedUntil - now); continue; }
+        if (now < nextStart) { await sleep(nextStart - now); continue; }
+        nextStart = now + gapMs;
+        return;
+      }
+    },
+    ok() {
+      if (++okStreak >= 50 && gapMs > 0) { gapMs = Math.floor(gapMs * 0.8); okStreak = 0; }
+    },
+    throttled(waitMs?: number) {
+      okStreak = 0;
+      throttles++;
+      const now = Date.now();
+      // Only escalate once per pause, not once per worker that hit the same wall.
+      if (now >= pausedUntil) {
+        gapMs = Math.min(5000, Math.max(250, gapMs * 2));
+        pausedUntil = now + (waitMs ?? 60000);
+        console.log(`[crawler] Site is throttling; pausing ${Math.round((waitMs ?? 60000) / 1000)}s, then one request every ${gapMs} ms`);
+      }
+    },
+    get throttles() { return throttles; },
+  };
 }
 
 // ── MAIN: Parallel crawl ─────────────────────────────────────────────
 
 export async function crawlSite(options: CrawlOptions): Promise<CrawledPage[]> {
-  const { startUrl, domain, maxPages, timeoutMs, batchSize = 25, maxBatches = 50, onProgress } = options;
+  const { startUrl, domain, maxPages, timeoutMs, onProgress } = options;
   const normDomain = domain.replace(/^www\./, '');
 
   // Step 1: Sitemap discovery — owns its own 45s budget, does NOT eat into crawl time
@@ -388,37 +458,54 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawledPage[]> {
   const deduped = [...new Set(allUrls.map(normalize))].filter(u => inDomain(u) && isContent(u));
   deduped.sort((a, b) => priorityScore(b) - priorityScore(a));
 
-  if (!deduped.includes(normalize(startUrl))) deduped.unshift(normalize(startUrl));
+  // radian.com and www.radian.com are the same home page: add the start URL only if neither form is listed.
+  const bare = (u: string) => u.replace(/^(https?:\/\/)www\./, '$1').replace(/\/$/, '');
+  if (!deduped.some((u) => bare(u) === bare(normalize(startUrl)))) deduped.unshift(normalize(startUrl));
   const urlsToFetch = deduped.slice(0, maxPages);
 
-  console.log(`[crawler] Fetching ${urlsToFetch.length}/${deduped.length} URLs (batch=${batchSize})…`);
+  // One site is one host, so the per-host limit is the real cap. Firing every URL at once
+  // (as this used to, up to 1,250 requests) makes slower servers time out and drops the pages.
+  const limit = Math.max(1, Math.min(options.concurrency || 8, options.perHostConcurrency || 8));
+  console.log(`[crawler] Fetching ${urlsToFetch.length}/${deduped.length} URLs, ${limit} at a time…`);
 
-  // Step 3: Chunk into batches
-  const chunks: string[][] = [];
-  for (let i = 0; i < urlsToFetch.length; i += batchSize) {
-    chunks.push(urlsToFetch.slice(i, i + batchSize));
-  }
-
-  // Step 4: Fire waves of concurrent batches
   const results: CrawledPage[] = [];
-
-  for (let wave = 0; wave < chunks.length; wave += maxBatches) {
-    if (Date.now() > deadline) {
-      console.log(`[crawler] Deadline hit — stopping at ${results.length}/${urlsToFetch.length} pages`);
-      break;
-    }
-    const waveBatches = chunks.slice(wave, wave + maxBatches);
-    const waveResults = await Promise.all(
-      waveBatches.map(batch => Promise.all(batch.map(url => fetchPage(url, 8000))))
-    );
-    const wavePages = waveResults.flat().filter((p): p is CrawledPage => p !== null);
-    results.push(...wavePages);
-    console.log(`[crawler] Wave ${Math.floor(wave / maxBatches) + 1}/${Math.ceil(chunks.length / maxBatches)}: ${results.length} pages`);
-    if (onProgress) {
+  const retryLater: string[] = [];
+  let done = 0;
+  const report = () => {
+    if (onProgress && (done % 25 === 0 || done === urlsToFetch.length)) {
       try { onProgress(results.length, urlsToFetch.length); } catch { /* heartbeat is best-effort */ }
     }
-  
+  };
+
+  const pacer = createPacer();
+  const attempt = async (url: string, timeoutMs: number) => {
+    await pacer.wait();
+    const r = await fetchOnce(url, timeoutMs);
+    if (r.throttled) pacer.throttled(r.waitMs); else if (r.page) pacer.ok();
+    return r;
+  };
+
+  // Pass 1: everything, 15 s per page.
+  await runPool(urlsToFetch, limit, deadline, async (url) => {
+    const r = await attempt(url, 15000);
+    if (r.page) results.push(r.page);
+    else if (r.retry) { retryLater.push(url); if (!r.throttled) await sleep(1000); }
+    done++;
+    report();
+  });
+
+  // Pass 2: retry the busy-server failures, slower and with more patience, while time remains.
+  if (retryLater.length && Date.now() < deadline) {
+    console.log(`[crawler] Retrying ${retryLater.length} pages that timed out or were throttled…`);
+    await runPool(retryLater, Math.max(2, Math.floor(limit / 2)), deadline, async (url) => {
+      const r = await attempt(url, 30000);
+      if (r.page) results.push(r.page);
+      report();
+    });
   }
+
+  if (Date.now() >= deadline) console.log(`[crawler] Deadline hit at ${results.length}/${urlsToFetch.length} pages`);
+  if (pacer.throttles) console.log(`[crawler] The site throttled the crawl ${pacer.throttles} times`);
 
   const confidence = results.length >= 75 ? 'high' : results.length >= 30 ? 'medium' : results.length >= 10 ? 'low' : 'insufficient';
   console.log(`[crawler] Done: ${results.length} pages — confidence: ${confidence}`);

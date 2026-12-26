@@ -110,6 +110,34 @@ export function clip(text: string, max: number): string {
 // Stage allocation is inverse-weighted to stage scores (weak stages sampled
 // more heavily) — same intent as before, but now the queries are actually run.
 
+/**
+ * How many of `total` questions each stage gets: in proportion to how weak the brand is there
+ * (100 minus the stage score), with at least `min` per stage so every stage stays measurable.
+ * Largest-remainder rounding, so the counts always add up to `total`.
+ */
+export function stageQuestionCounts(stageScores: Record<string, number>, total = 100, min = 8): Record<string, number> {
+  const stages = ['unaware', 'aware', 'compare', 'consider', 'decide'];
+  const weak = stages.map(s => Math.max(5, 100 - (Number.isFinite(stageScores[s]) ? stageScores[s] : 50)));
+  const spare = Math.max(0, total - min * stages.length);
+  const sum = weak.reduce((a, b) => a + b, 0);
+  const raw = weak.map(w => (w / sum) * spare);
+  const counts = raw.map(r => Math.floor(r));
+  let left = spare - counts.reduce((a, b) => a + b, 0);
+  raw.map((r, i) => ({ i, f: r - Math.floor(r) })).sort((a, b) => b.f - a.f).forEach(({ i }) => { if (left > 0) { counts[i]++; left--; } });
+  return Object.fromEntries(stages.map((s, i) => [s, counts[i] + min]));
+}
+
+/** Share of scored answers at each stage that name the brand, from a set of observations. */
+export function measuredStageScores(observations: PresenceObservation[]): Record<string, number> {
+  const by: Record<string, { n: number; hit: number }> = {};
+  for (const o of scoredObservations(observations)) {
+    by[o.stage] = by[o.stage] || { n: 0, hit: 0 };
+    by[o.stage].n++;
+    if (o.brandPresent) by[o.stage].hit++;
+  }
+  return Object.fromEntries(Object.entries(by).filter(([, v]) => v.n > 0).map(([k, v]) => [k, Math.round((v.hit / v.n) * 100)]));
+}
+
 export function buildQuerySpecs(
   domain: string,
   personas: string[],
@@ -121,7 +149,8 @@ export function buildQuerySpecs(
     buyerProblems?: string[];
   },
   competitorDomains: string[],
-  stageScores: Record<string, number>
+  stageScores: Record<string, number>,
+  countsOverride?: Record<string, number>
 ): QuerySpec[] {
   const dn = domain.split('.')[0];
   // Clean persona labels: the model emits "Role - descriptor"; keep the role,
@@ -264,12 +293,8 @@ export function buildQuerySpecs(
   const stagePrefix: Record<string, string> = {
     unaware: 'U', aware: 'A', compare: 'C', consider: 'V', decide: 'D',
   };
-  const scores = stages.map(s => stageScores[s] ?? 50);
-  const invW = scores.map(v => Math.max(5, 100 - v));
-  const totalInv = invW.reduce((a, b) => a + b, 0);
-  let counts = invW.map(w => Math.max(8, Math.floor((w / totalInv) * 100)));
-  let rem = 100 - counts.reduce((a, b) => a + b, 0);
-  for (let k = 0; k < stages.length && rem > 0; k++) { counts[k]++; rem--; }
+  const weighted = countsOverride ?? stageQuestionCounts(stageScores);
+  const counts = stages.map(s => Math.max(0, Math.round(weighted[s] ?? 0)));
 
   const specs: QuerySpec[] = [];
   // Interleave personas question-by-question (A1, B1, C1, D1, A2, B2, ...)
