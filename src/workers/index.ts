@@ -1,5 +1,5 @@
 import { Worker } from 'bullmq';
-import { config, requireConfig } from '../config.js';
+import { config, requireConfig, crawlBudgetMs } from '../config.js';
 import { one, query } from '../db.js';
 import { crawlSite, type CrawledPage } from '../crawler.js';
 import { reducePages, buildCompactPrompt } from '../reducer.js';
@@ -8,15 +8,18 @@ import { blendScores, deterministicScore } from '../scorer.js';
 import { buildReport, deriveStageScores } from '../report.js';
 import { simulateCitationReadiness } from '../citation.js';
 import { maybeStorePageEmbeddings } from '../embeddings.js';
-import { event, updateJob, updateProgress } from '../api/jobService.js';
+import { event, updateJob, updateProgress, ensureUploadTable } from '../api/jobService.js';
 import {
   buildQuerySpecs,
+  stageQuestionCounts,
+  measuredStageScores,
   measurePresence,
   buildPresenceReportFields,
   scoredObservations,
   computeVisibility,
   vocabularyHeadline,
   type PresenceObservation,
+  type QuerySpec,
 } from '../presence.js';
 import { ensurePresenceSchema } from '../migrate.js';
 import { writeAxoResultToHubSpot } from '../hubspot.js';
@@ -298,16 +301,27 @@ async function runDiagnostic(jobId: string) {
   if (!job) throw new Error(`Job not found: ${jobId}`);
 
   // ── Phase 1: Crawl ────────────────────────────────────────────────
+  // The time budget grows with the page limit so a 20,000-page crawl is not cut off at 5 minutes.
   await updateJob(jobId, { status: 'running', stage: 'crawling' });
   await event(jobId, 'crawl.started', { domain: job.domain });
 
-  const pages = await crawlSite({
+  // A crawl uploaded with the job (made outside a firewall that blocks the engine) replaces the crawl.
+  await ensureUploadTable();
+  const upload = await one<{ pages: CrawledPage[] }>('select pages from axo_job_uploads where job_id = $1', [jobId]);
+  if (upload) {
+    console.log(`[worker] ${job.domain}: using an uploaded crawl of ${upload.pages.length} pages`);
+    await event(jobId, 'crawl.uploaded', { pages: upload.pages.length });
+  }
+  // Kept a week so a retried job still has its file, then removed.
+  await query(`delete from axo_job_uploads where created_at < now() - interval '7 days'`);
+
+  const pages = upload ? upload.pages : await crawlSite({
     startUrl: job.start_url,
     domain: job.domain,
     maxPages: job.max_pages,
     depth: job.depth,
     includeSubdomains: job.include_subdomains,
-    timeoutMs: config.crawlTimeoutMs,
+    timeoutMs: crawlBudgetMs(job.max_pages),
     concurrency: config.crawlConcurrency,
     perHostConcurrency: config.crawlPerHostConcurrency,
     onProgress: (fetched, total) => { updateProgress(jobId, fetched, total).catch(() => undefined); },
@@ -460,27 +474,49 @@ async function runDiagnostic(jobId: string) {
         .filter(c => c.domain && c.domain !== 'unknown')
         .map(c => ({ name: String(c.domain).split('.')[0], domain: String(c.domain) }));
 
-  const specs = buildQuerySpecs(
-    job.domain,
-    Array.isArray(bestIntel.buyerPersonas) ? bestIntel.buyerPersonas : [],
-    bestIntel,
-    competitorsForDetection.map(c => c.name),
-    stageScoresForQueries
-  );
+  const personasForQueries = Array.isArray(bestIntel.buyerPersonas) ? bestIntel.buyerPersonas : [];
+  const competitorNames = competitorsForDetection.map(c => c.name);
+  const measure = (list: QuerySpec[]) => measurePresence({
+    brand: { name: brandName, domain: job.domain },
+    competitors: competitorsForDetection,
+    specs: list,
+    concurrency: Number(process.env.AXO_PRESENCE_CONCURRENCY || 6),
+    onProgress: (d, t) => { if (d % 25 === 0) console.log(`[presence] ${d}/${t}`); },
+  });
 
+  // Questions go where the brand is weakest. A pilot of PILOT questions per stage measures real
+  // presence first; the rest of the 100 are then split in proportion to each stage's weakness.
+  // If the pilot fails, the split falls back to the heuristic stage scores.
+  const PILOT = 5;
+  const STAGE_LIST = ['unaware', 'aware', 'compare', 'consider', 'decide'];
+  let specs: QuerySpec[] = [];
   let observations: PresenceObservation[] = [];
   try {
-    observations = await measurePresence({
-      brand: { name: brandName, domain: job.domain },
-      competitors: competitorsForDetection,
-      specs,
-      concurrency: Number(process.env.AXO_PRESENCE_CONCURRENCY || 6),
-      onProgress: (d, t) => { if (d % 25 === 0) console.log(`[presence] ${d}/${t}`); },
-    });
+    const pilot = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries,
+      Object.fromEntries(STAGE_LIST.map(s => [s, PILOT])));
+    const pilotObs = await measure(pilot);
+    const measured = measuredStageScores(pilotObs);
+    const usable = STAGE_LIST.every(s => Number.isFinite(measured[s]));
+    const counts = stageQuestionCounts(usable ? measured : stageScoresForQueries, 100, Math.max(8, PILOT));
+    await event(jobId, 'presence.allocation', { pilot: measured, counts, source: usable ? 'pilot' : 'heuristic' });
+    console.log(`[presence] stage allocation ${JSON.stringify(counts)} from ${usable ? 'pilot' : 'heuristic'} ${JSON.stringify(measured)}`);
+    const asked = new Set(pilot.map(p => p.q));
+    const full = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries, counts);
+    const rest: QuerySpec[] = [];
+    for (const st of STAGE_LIST) {
+      const have = pilot.filter(p => p.stage === st).length;
+      const prefix = (pilot.find(p => p.stage === st)?.id || full.find(p => p.stage === st)?.id || st[0].toUpperCase()).replace(/\d+$/, '');
+      full.filter(p => p.stage === st && !asked.has(p.q)).slice(0, Math.max(0, counts[st] - have))
+        .forEach((p, i) => rest.push({ ...p, id: prefix + String(have + i + 1).padStart(2, '0') }));
+    }
+    specs = [...pilot, ...rest];
+    observations = [...pilotObs, ...(rest.length ? await measure(rest) : [])];
   } catch (err: any) {
     console.warn(`[presence] measurement failed; report will mark presence unmeasured: ${err?.message}`);
     await event(jobId, 'presence.failed', { error: err?.message });
   }
+
+  if (!specs.length) specs = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries);
 
   let presence: ReturnType<typeof buildPresenceReportFields> | null = null;
   if (observations.length) {
