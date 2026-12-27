@@ -179,6 +179,18 @@ export async function updateProgress(jobId: string, pagesFetched: number, totalU
   );
 }
 
+/**
+ * Heartbeat: marks a running job as alive without changing its stage. The watchdog fails jobs with
+ * no update for AXO_STALE_JOB_MS, so long stages (big crawls, 500 AI answers shared with other jobs)
+ * must keep touching updated_at. Only touches jobs still running, never revives a failed one.
+ */
+export async function touchJob(jobId: string, patch: Record<string, unknown> = {}) {
+  await query(
+    `update axo_jobs set metadata = metadata || $2::jsonb, updated_at = now() where id = $1 and status = 'running'`,
+    [jobId, JSON.stringify(patch)]
+  );
+}
+
 function camelToSnake(s: string) {
   return s.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
 }
@@ -197,6 +209,7 @@ export async function getJobStatus(jobId: string) {
     createdAt: job.created_at,
     updatedAt: job.updated_at,
     completedAt: job.completed_at,
+    error: job.status === 'failed' ? job.error ?? null : null,
     readyForResults: !!result
   };
 }
