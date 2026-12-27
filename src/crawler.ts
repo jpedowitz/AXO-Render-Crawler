@@ -72,7 +72,7 @@ function isBlockedPage(title: string, html: string, statusCode: number): boolean
 
 // ── Priority scorer ──────────────────────────────────────────────────
 
-function priorityScore(url: string): number {
+export function priorityScore(url: string): number {
   const u = url.toLowerCase().replace(/^https?:\/\/[^/]+/, '');
   if (/\/(solutions?|services?|products?|platform|features?|capabilities)/.test(u)) return 100;
   if (/\/(vs|compare|alternatives?|pricing|roi|calculator)/.test(u)) return 95;
@@ -294,6 +294,33 @@ async function bfsDiscover(
 // retry is true for failures worth trying again later: a timeout, a dropped connection,
 // 429 (slow down) or a 5xx. A bot wall, a 404 or a non-HTML file is final.
 
+/**
+ * Turns one page of HTML into a scored page, or null for a bot wall or block page.
+ * Shared by the live crawl and the archive fallback, so both score pages the same way.
+ */
+export function pageFromHtml(url: string, html: string, statusCode: number, contentType: string): CrawledPage | null {
+  const ct = contentType;
+  const $ = cheerio.load(html);
+  const title = ($('title').first().text() || $('h1').first().text() || url).trim().substring(0, 200);
+  if (isBlockedPage(title, html, statusCode)) return null;
+  const { score, signals, excerpt, wordCount, text } = scoreAeo(html, url);
+  const contentHash = createHash('md5').update(html.substring(0, 50000)).digest('hex');
+  const type = classifyType(url);
+  const priority = priorityScore(url);
+  const ci = commercialIntentScore(url);
+  const aiRel = score >= 6 ? 3 : score >= 4 ? 2 : 1;
+  return {
+    url, title, statusCode,
+    contentType: ct.split(';')[0].trim(),
+    wordCount, aeoSignal: score, signals, excerpt, contentHash, changed: true, type, text,
+    classification: {
+      priority, action: score >= 7 ? 'optimize' : 'build', type,
+      trustSignal: score >= 7 ? 1 : 0, commercialIntent: ci, aiRelevance: aiRel,
+      reasons: signals,
+    },
+  };
+}
+
 type FetchResult = { page: CrawledPage | null; retry: boolean; throttled?: boolean; waitMs?: number };
 
 async function fetchOnce(url: string, timeoutMs: number): Promise<FetchResult> {
@@ -321,31 +348,7 @@ async function fetchOnce(url: string, timeoutMs: number): Promise<FetchResult> {
     if (!ct.includes('html')) return { page: null, retry: false };
 
     const html = await res.text();
-    const $ = cheerio.load(html);
-    const title = ($('title').first().text() || $('h1').first().text() || url).trim().substring(0, 200);
-
-    if (isBlockedPage(title, html, res.status)) return { page: null, retry: false };
-
-    const { score, signals, excerpt, wordCount, text } = scoreAeo(html, url);
-    const contentHash = createHash('md5').update(html.substring(0, 50000)).digest('hex');
-    const type = classifyType(url);
-    const priority = priorityScore(url);
-    const ci = commercialIntentScore(url);
-    const aiRel = score >= 6 ? 3 : score >= 4 ? 2 : 1;
-
-    return {
-      retry: false,
-      page: {
-        url, title, statusCode: res.status,
-        contentType: ct.split(';')[0].trim(),
-        wordCount, aeoSignal: score, signals, excerpt, contentHash, changed: true, type, text,
-        classification: {
-          priority, action: score >= 7 ? 'optimize' : 'build', type,
-          trustSignal: score >= 7 ? 1 : 0, commercialIntent: ci, aiRelevance: aiRel,
-          reasons: signals,
-        },
-      },
-    };
+    return { retry: false, page: pageFromHtml(url, html, res.status, ct) };
   } catch {
     // Timeout or network error: the server may just be busy.
     return { page: null, retry: true };
