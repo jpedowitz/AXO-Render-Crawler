@@ -23,6 +23,8 @@ import {
   type QuerySpec,
 } from '../presence.js';
 import { ensurePresenceSchema } from '../migrate.js';
+import { checkAiAccess } from '../aiAccess.js';
+import { archivePages } from '../archive.js';
 import { writeAxoResultToHubSpot } from '../hubspot.js';
 
 requireConfig();
@@ -316,7 +318,10 @@ async function runDiagnostic(jobId: string) {
   // Kept a week so a retried job still has its file, then removed.
   await query(`delete from axo_job_uploads where created_at < now() - interval '7 days'`);
 
-  const pages = upload ? upload.pages : await crawlSite({
+  // AI crawler access from robots.txt, read alongside the crawl.
+  const aiAccessCheck = checkAiAccess(job.domain).catch(() => null);
+
+  let pages = upload ? upload.pages : await crawlSite({
     startUrl: job.start_url,
     domain: job.domain,
     maxPages: job.max_pages,
@@ -327,6 +332,22 @@ async function runDiagnostic(jobId: string) {
     perHostConcurrency: config.crawlPerHostConcurrency,
     onProgress: (fetched, total) => { updateProgress(jobId, fetched, total).catch(() => undefined); },
   });
+
+  // The site refused the live crawl: read the copies public archives already hold instead,
+  // and label the report so nobody mistakes them for a live crawl.
+  let crawlSource: Record<string, unknown> = { kind: upload ? 'upload' : 'live' };
+  if (!upload && pages.length === 0) {
+    await updateJob(jobId, { stage: 'archive' });
+    console.log(`[archive] ${job.domain}: live crawl returned 0 pages; trying public archives`);
+    const arch = await archivePages(job.domain, job.max_pages);
+    console.log(`[archive] ${job.domain}: ${arch.pages.length} pages from ${arch.source ?? 'no archive'} (${arch.capturedFrom ?? '-'} to ${arch.capturedTo ?? '-'})`);
+    if (arch.pages.length) {
+      pages = arch.pages;
+      crawlSource = { kind: 'archive', archive: arch.source, listed: arch.listed, capturedFrom: arch.capturedFrom, capturedTo: arch.capturedTo, liveBlocked: true };
+    } else {
+      crawlSource = { kind: 'live', liveBlocked: true };
+    }
+  }
 
   await annotatePageChangesAndUpdateCache(job.domain, pages);
   await bulkUpsertPages(jobId, pages);
@@ -599,6 +620,9 @@ async function runDiagnostic(jobId: string) {
     specs,
     questionMethod: questionMethod ? { ...questionMethod, brandName, unbrandedShare: Number(process.env.AXO_UNBRANDED_SHARE || 0.6) } : null,
   });
+
+  (report as any).axoSnapshot.crawlSource = crawlSource;
+  (report as any).aiAccess = await aiAccessCheck;
 
   const headlineScore = presence ? presence.aeoPresenceScore : blended.score;
 
