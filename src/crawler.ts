@@ -41,7 +41,39 @@ export interface CrawlOptions {
   batchSize?: number;
   maxBatches?: number;
   onProgress?: (pagesFetched: number, totalUrls: number) => void;
+  /** Incremental crawl: pages saved by earlier crawls of these URLs, with when each was fetched. */
+  reuse?: (urls: string[]) => Promise<Map<string, CachedPage>>;
+  /** Filled in by the crawl: how many pages came from the cache and which ones. */
+  stats?: CrawlStats;
 }
+
+export interface CachedPage { page: CrawledPage; fetchedAt: number }
+export interface CrawlStats { reused: number; fetched: number; fallback: number; reusedUrls: Set<string> }
+
+// ── Incremental crawl rules ───────────────────────────────────────────
+// A page saved by an earlier crawl is used again instead of downloading it when the sitemap says it
+// has not changed since, or (with no lastmod) when it was fetched recently. Every page is downloaded
+// again at least every AXO_PAGE_MAX_AGE_DAYS so nothing goes stale for good.
+
+const DAY = 86_400_000;
+const envNum = (k: string, d: number) => { const n = Number(process.env[k]); return Number.isFinite(n) && n >= 0 ? n : d; };
+export const incrementalEnabled = () => process.env.AXO_INCREMENTAL !== '0';
+
+export function canReuse(lastmod: string | undefined, fetchedAt: number, now = Date.now(),
+  opts = { reuseDays: envNum('AXO_PAGE_REUSE_DAYS', 7), maxAgeDays: envNum('AXO_PAGE_MAX_AGE_DAYS', 30) }): boolean {
+  if (!Number.isFinite(fetchedAt) || now - fetchedAt > opts.maxAgeDays * DAY) return false;
+  const lm = (lastmod || '').trim();
+  const t = lm ? Date.parse(lm) : NaN;
+  if (Number.isFinite(t)) {
+    // A date with no time ("2026-05-05") could mean any moment that day, so it counts as the end of the day.
+    const changedBy = /^\d{4}-\d{2}-\d{2}$/.test(lm) ? t + DAY : t;
+    return changedBy <= fetchedAt;
+  }
+  return now - fetchedAt <= opts.reuseDays * DAY;
+}
+
+/** Pages not reached before the deadline fall back to a saved copy up to this old, so coverage only grows. */
+export const fallbackDays = () => envNum('AXO_PAGE_FALLBACK_DAYS', 90);
 
 // ── User-Agent ────────────────────────────────────────────────────────
 // Chrome UA — Googlebot caused bot-challenge pages on pedowitzgroup.com etc.
@@ -140,7 +172,15 @@ function scoreAeo(html: string, url: string): {
 // Now has its own fixed 45s budget, independent of crawlTimeoutMs.
 // Also checks robots.txt for Sitemap: directive before trying candidate paths.
 
-async function discoverSitemap(domain: string): Promise<string[]> {
+function collectLastmod(xml: string, into: Map<string, string>) {
+  for (const m of xml.matchAll(/<url>([\s\S]*?)<\/url>/gi)) {
+    const loc = m[1].match(/<loc>\s*([^<\s]+)\s*<\/loc>/i)?.[1];
+    const lm = m[1].match(/<lastmod>\s*([^<\s]+)\s*<\/lastmod>/i)?.[1];
+    if (loc && lm) into.set(loc.trim(), lm.trim());
+  }
+}
+
+async function discoverSitemap(domain: string, lastmod: Map<string, string> = new Map()): Promise<string[]> {
   const SITEMAP_BUDGET_MS = 45000;
   const PER_REQ_MS = 10000;
   const startTime = Date.now();
@@ -192,6 +232,7 @@ async function discoverSitemap(domain: string): Promise<string[]> {
       if (!res.ok) continue;
 
       const xml = await res.text();
+      collectLastmod(xml, lastmod);
 
       // Recurse into child sitemaps (sitemap index files)
       const childMatches = [...xml.matchAll(/<loc>\s*(https?:\/\/[^<]+\.xml[^<]*)\s*<\/loc>/gi)];
@@ -208,6 +249,7 @@ async function discoverSitemap(domain: string): Promise<string[]> {
           clearTimeout(t2);
           if (!childRes.ok) continue;
           const childXml = await childRes.text();
+          collectLastmod(childXml, lastmod);
           [...childXml.matchAll(/<loc>\s*(https?:\/\/[^<\s]+)\s*<\/loc>/gi)]
             .map(cm => cm[1].trim())
             .filter(u => !u.endsWith('.xml'))
@@ -418,7 +460,8 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawledPage[]> {
 
   // Step 1: Sitemap discovery — owns its own 45s budget, does NOT eat into crawl time
   console.log(`[crawler] Discovering URLs for ${domain}…`);
-  let allUrls = await discoverSitemap(normDomain);
+  const lastmodRaw = new Map<string, string>();
+  let allUrls = await discoverSitemap(normDomain, lastmodRaw);
   console.log(`[crawler] Sitemap: ${allUrls.length} URLs`);
 
   // FIX: threshold raised from <10 to <30. Sitemaps returning 5-25 URLs are valid small sites.
@@ -464,7 +507,25 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawledPage[]> {
   // radian.com and www.radian.com are the same home page: add the start URL only if neither form is listed.
   const bare = (u: string) => u.replace(/^(https?:\/\/)www\./, '$1').replace(/\/$/, '');
   if (!deduped.some((u) => bare(u) === bare(normalize(startUrl)))) deduped.unshift(normalize(startUrl));
-  const urlsToFetch = deduped.slice(0, maxPages);
+  const wanted = deduped.slice(0, maxPages);
+
+  // Incremental crawl: keep saved pages that have not changed, download only the rest.
+  const stats = options.stats;
+  let cached = new Map<string, CachedPage>();
+  if (options.reuse && incrementalEnabled()) {
+    try { cached = await options.reuse(wanted); } catch (e) { console.warn('[crawler] page cache unavailable; crawling everything:', (e as Error).message); }
+  }
+  const lastmod = new Map<string, string>();
+  for (const [u, lm] of lastmodRaw) lastmod.set(normalize(u), lm);
+  const now = Date.now();
+  const reusedPages: CrawledPage[] = [];
+  const urlsToFetch: string[] = [];
+  for (const u of wanted) {
+    const c = cached.get(u);
+    if (c && canReuse(lastmod.get(u), c.fetchedAt, now)) { reusedPages.push({ ...c.page, url: u }); stats?.reusedUrls.add(u); }
+    else urlsToFetch.push(u);
+  }
+  if (cached.size) console.log(`[crawler] Incremental: ${reusedPages.length} unchanged pages kept from earlier crawls, ${urlsToFetch.length} to download (${lastmod.size} sitemap dates)`);
 
   // One site is one host, so the per-host limit is the real cap. Firing every URL at once
   // (as this used to, up to 1,250 requests) makes slower servers time out and drops the pages.
@@ -472,11 +533,13 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawledPage[]> {
   console.log(`[crawler] Fetching ${urlsToFetch.length}/${deduped.length} URLs, ${limit} at a time…`);
 
   const results: CrawledPage[] = [];
+  const fetchedUrls = new Set<string>();
+  const gone = new Set<string>(); // answered with no usable page (removed, error): never revived from the cache
   const retryLater: string[] = [];
   let done = 0;
   const report = () => {
     if (onProgress && (done % 25 === 0 || done === urlsToFetch.length)) {
-      try { onProgress(results.length, urlsToFetch.length); } catch { /* heartbeat is best-effort */ }
+      try { onProgress(reusedPages.length + results.length, wanted.length); } catch { /* heartbeat is best-effort */ }
     }
   };
 
@@ -491,8 +554,9 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawledPage[]> {
   // Pass 1: everything, 15 s per page.
   await runPool(urlsToFetch, limit, deadline, async (url) => {
     const r = await attempt(url, 15000);
-    if (r.page) results.push(r.page);
+    if (r.page) { results.push(r.page); fetchedUrls.add(url); }
     else if (r.retry) { retryLater.push(url); if (!r.throttled) await sleep(1000); }
+    else gone.add(url);
     done++;
     report();
   });
@@ -502,13 +566,26 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawledPage[]> {
     console.log(`[crawler] Retrying ${retryLater.length} pages that timed out or were throttled…`);
     await runPool(retryLater, Math.max(2, Math.floor(limit / 2)), deadline, async (url) => {
       const r = await attempt(url, 30000);
-      if (r.page) results.push(r.page);
+      if (r.page) { results.push(r.page); fetchedUrls.add(url); }
+      else if (!r.retry) gone.add(url);
       report();
     });
   }
 
   if (Date.now() >= deadline) console.log(`[crawler] Deadline hit at ${results.length}/${urlsToFetch.length} pages`);
   if (pacer.throttles) console.log(`[crawler] The site throttled the crawl ${pacer.throttles} times`);
+
+  // Pages not reached in time (deadline or throttling) use their last saved copy, if recent enough,
+  // so a slow site's coverage builds up run after run instead of starting over.
+  let fallback = 0;
+  for (const u of urlsToFetch) {
+    if (fetchedUrls.has(u) || gone.has(u)) continue;
+    const c = cached.get(u);
+    if (c && now - c.fetchedAt <= fallbackDays() * DAY) { reusedPages.push({ ...c.page, url: u }); stats?.reusedUrls.add(u); fallback++; }
+  }
+  if (fallback) console.log(`[crawler] ${fallback} pages not reached in time use their saved copy`);
+  if (stats) { stats.reused = reusedPages.length - fallback; stats.fallback = fallback; stats.fetched = results.length; }
+  results.push(...reusedPages);
 
   const confidence = results.length >= 75 ? 'high' : results.length >= 30 ? 'medium' : results.length >= 10 ? 'low' : 'insufficient';
   console.log(`[crawler] Done: ${results.length} pages — confidence: ${confidence}`);

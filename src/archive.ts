@@ -9,6 +9,8 @@ import { pageFromHtml, priorityScore, type CrawledPage } from './crawler.js';
 import { crawlBudgetMs } from './config.js';
 
 export interface ArchiveResult {
+  /** False when any archive did not answer (an outage), so "no pages" does not yet mean "no copies exist". */
+  reachable: boolean;
   source: 'commoncrawl' | 'wayback' | null;
   pages: CrawledPage[];
   /** URLs the archive listed for the site before fetching. */
@@ -75,7 +77,9 @@ function htmlFromWarc(buf: Buffer): string | null {
   return text.slice(httpEnd + 4);
 }
 
-async function fromCommonCrawl(domain: string, limit: number, deadline: number): Promise<ArchiveResult | null> {
+type Reach = { commoncrawl: boolean; wayback: boolean };
+
+async function fromCommonCrawl(domain: string, limit: number, deadline: number, reach: Reach): Promise<ArchiveResult | null> {
   const info = await getWithRetry('https://index.commoncrawl.org/collinfo.json', 30000, deadline);
   if (!info || info.status !== 200) { console.log(`[archive] Common Crawl index list unavailable`); return null; }
   let indexes: { 'cdx-api': string }[] = [];
@@ -94,6 +98,7 @@ async function fromCommonCrawl(domain: string, limit: number, deadline: number):
       const q = `${idx['cdx-api']}?url=${encodeURIComponent(`${host}/*`)}&output=json&filter=status:200&filter=mime:text/html&limit=${limit * 4}`;
       const r = await getWithRetry(q, 45000, searchUntil);
       console.log(`[archive] ${idx['cdx-api'].split('/').pop()} ${host}: ${r ? `HTTP ${r.status}, ${r.status === 200 ? r.body.split('\n').filter(Boolean).length : 0} captures` : 'no answer'}`);
+      if (r && (r.status === 200 || r.status === 404)) reach.commoncrawl = true;
       if (r && r.status === 200) body += r.body + '\n';
     }
     for (const line of body.split('\n')) {
@@ -120,15 +125,20 @@ async function fromCommonCrawl(domain: string, limit: number, deadline: number):
       if (page) { pages.push(page); used.push(c.timestamp); }
     } catch { /* skip this page */ }
   });
-  return result('commoncrawl', pages, chosen.length, used);
+  // Pages listed but none downloaded: the file server failed, which is an outage, not "no copies".
+  if (!pages.length) reach.commoncrawl = false;
+  return result('commoncrawl', pages, chosen.length, used, true);
 }
 
-async function fromWayback(domain: string, limit: number, deadline: number): Promise<ArchiveResult | null> {
+async function fromWayback(domain: string, limit: number, deadline: number, reach: Reach): Promise<ArchiveResult | null> {
   const from = new Date(Date.now() - 2 * 365 * 86400000).toISOString().slice(0, 4);
   const q = `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}&matchType=domain&output=json&fl=original,timestamp&filter=statuscode:200&filter=mimetype:text/html&filter=!original:.*[?].*&collapse=urlkey&from=${from}&limit=${limit * 6}`;
   const r = await getWithRetry(q, 120000, deadline);
   console.log(`[archive] Wayback ${domain}: ${r ? `HTTP ${r.status}` : 'no answer'}`);
   if (!r || r.status !== 200) return null;
+  // The Internet Archive answers 200 with an "offline" HTML page during outages: only JSON counts.
+  if (!r.body.trimStart().startsWith('[')) return null;
+  reach.wayback = true;
   let rows: string[][] = [];
   try { rows = JSON.parse(r.body); } catch { return null; }
   const chosen = pick(rows.slice(1).map(([url, timestamp]) => ({ url, timestamp })), limit);
@@ -142,12 +152,13 @@ async function fromWayback(domain: string, limit: number, deadline: number): Pro
     const page = pageFromHtml(cleanUrl(c.url), res.body, 200, 'text/html');
     if (page) { pages.push(page); used.push(c.timestamp); }
   });
-  return result('wayback', pages, chosen.length, used);
+  if (!pages.length) reach.wayback = false;
+  return result('wayback', pages, chosen.length, used, true);
 }
 
-function result(source: 'commoncrawl' | 'wayback', pages: CrawledPage[], listed: number, used: string[]): ArchiveResult {
+function result(source: 'commoncrawl' | 'wayback', pages: CrawledPage[], listed: number, used: string[], reachable: boolean): ArchiveResult {
   const sorted = [...used].sort();
-  return { source, pages, listed, capturedFrom: sorted.length ? isoDay(sorted[0]) : null, capturedTo: sorted.length ? isoDay(sorted[sorted.length - 1]) : null };
+  return { reachable, source, pages, listed, capturedFrom: sorted.length ? isoDay(sorted[0]) : null, capturedTo: sorted.length ? isoDay(sorted[sorted.length - 1]) : null };
 }
 
 export async function archivePages(domain: string, maxPages: number): Promise<ArchiveResult> {
@@ -157,16 +168,17 @@ export async function archivePages(domain: string, maxPages: number): Promise<Ar
   const cap = Number(process.env.AXO_ARCHIVE_MAX_PAGES || 0);
   const limit = Math.max(1, cap > 0 ? Math.min(maxPages, cap) : maxPages);
   const deadline = Date.now() + Number(process.env.AXO_ARCHIVE_BUDGET_MS || Math.max(crawlBudgetMs(limit), 10 * 60 * 1000));
-  const empty: ArchiveResult = { source: null, pages: [], listed: 0, capturedFrom: null, capturedTo: null };
+  const reach: Reach = { commoncrawl: false, wayback: false };
   try {
     // Common Crawl gets half the time, so a slow index never leaves the Wayback Machine no time.
     const start = Date.now();
-    const cc = await fromCommonCrawl(d, limit, start + (deadline - start) / 2);
+    const cc = await fromCommonCrawl(d, limit, start + (deadline - start) / 2, reach);
     if (cc && cc.pages.length) return cc;
-    const wb = Date.now() < deadline ? await fromWayback(d, limit, deadline) : null;
+    const wb = Date.now() < deadline ? await fromWayback(d, limit, deadline, reach) : null;
     if (wb && wb.pages.length) return wb;
   } catch (err: any) {
     console.warn(`[archive] ${d} failed: ${err?.message}`);
   }
-  return empty;
+  // Both archives must have answered before "no pages" counts as "no copies".
+  return { reachable: reach.commoncrawl && reach.wayback, source: null, pages: [], listed: 0, capturedFrom: null, capturedTo: null };
 }
