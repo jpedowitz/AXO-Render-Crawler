@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { config, requireConfig } from './config.js';
 import { createJob, getJobResults, getJobStatus } from './jobService.js';
 import { requireApiKey } from './apiKey.js';
+import { archiveStatus } from '../archiveCache.js';
 
 requireConfig();
 
@@ -51,6 +52,13 @@ app.get('/axo/jobs/:jobId/results', async (req, reply) => {
   if (!results) return reply.code(404).send({ success: false, error: 'Job not found' });
   if (!results.readyForResults) return reply.code(202).send({ success: false, error: 'Results not ready', jobId });
   return results;
+});
+
+// Whether archived pages are saved for a domain (after a recheck found them). The app polls this
+// for sites whose last run hit an archive outage, and starts a new run once pages are ready.
+app.get('/axo/archive/:domain', async (req) => {
+  const { domain } = req.params as { domain: string };
+  return archiveStatus(domain);
 });
 
 app.post('/axo/jobs/:jobId/n8n-notify', async (req) => {
