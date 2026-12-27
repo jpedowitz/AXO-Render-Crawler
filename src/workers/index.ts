@@ -8,9 +8,10 @@ import { blendScores, deterministicScore } from '../scorer.js';
 import { buildReport, deriveStageScores } from '../report.js';
 import { simulateCitationReadiness } from '../citation.js';
 import { maybeStorePageEmbeddings } from '../embeddings.js';
-import { event, updateJob, updateProgress, ensureUploadTable } from '../api/jobService.js';
+import { event, updateJob, updateProgress, touchJob, ensureUploadTable } from '../api/jobService.js';
 import {
   buildQuerySpecs,
+  customQuerySpecs,
   stageQuestionCounts,
   measuredStageScores,
   measurePresence,
@@ -463,9 +464,12 @@ async function runDiagnostic(jobId: string) {
 
   const stageScoresForQueries = deriveStageScores(bestIntel.buyerJourneyGaps || {}, blended.score);
 
+  // The brand the client set in the app wins; then the name the crawl analysis found; then the domain.
   const brandName =
+    (job.metadata?.brand && String(job.metadata.brand).trim()) ||
     (bestIntel.companyName && String(bestIntel.companyName)) ||
     job.domain.split('.')[0];
+  const customSpecs = customQuerySpecs(job.metadata?.customQuestions, brandName, job.domain);
 
   // Every named competitor is looked for in answers, crawled or not; discovered ones by their domain.
   const competitorsForDetection: { name: string; domain: string }[] = userSpecified.length
@@ -481,7 +485,10 @@ async function runDiagnostic(jobId: string) {
     competitors: competitorsForDetection,
     specs: list,
     concurrency: Number(process.env.AXO_PRESENCE_CONCURRENCY || 6),
-    onProgress: (d, t) => { if (d % 25 === 0) console.log(`[presence] ${d}/${t}`); },
+    onProgress: (d, t) => {
+      if (d % 25 === 0) console.log(`[presence] ${d}/${t}`);
+      if (d % 10 === 0 || d === t) touchJob(jobId, { presenceDone: d, presenceTotal: t }).catch(() => undefined);
+    },
   });
 
   // Questions go where the brand is weakest. A pilot of PILOT questions per stage measures real
@@ -491,9 +498,10 @@ async function runDiagnostic(jobId: string) {
   const STAGE_LIST = ['unaware', 'aware', 'compare', 'consider', 'decide'];
   let specs: QuerySpec[] = [];
   let observations: PresenceObservation[] = [];
+  let questionMethod: Record<string, unknown> | null = null;
   try {
     const pilot = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries,
-      Object.fromEntries(STAGE_LIST.map(s => [s, PILOT])));
+      Object.fromEntries(STAGE_LIST.map(s => [s, PILOT])), brandName);
     const pilotObs = await measure(pilot);
     const measured = measuredStageScores(pilotObs);
     const usable = STAGE_LIST.every(s => Number.isFinite(measured[s]));
@@ -501,7 +509,8 @@ async function runDiagnostic(jobId: string) {
     await event(jobId, 'presence.allocation', { pilot: measured, counts, source: usable ? 'pilot' : 'heuristic' });
     console.log(`[presence] stage allocation ${JSON.stringify(counts)} from ${usable ? 'pilot' : 'heuristic'} ${JSON.stringify(measured)}`);
     const asked = new Set(pilot.map(p => p.q));
-    const full = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries, counts);
+    const full = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries, counts, brandName);
+    questionMethod = { pilotPerStage: PILOT, pilot: measured, counts, source: usable ? 'pilot' : 'heuristic', customQuestions: customSpecs.length };
     const rest: QuerySpec[] = [];
     for (const st of STAGE_LIST) {
       const have = pilot.filter(p => p.stage === st).length;
@@ -509,6 +518,8 @@ async function runDiagnostic(jobId: string) {
       full.filter(p => p.stage === st && !asked.has(p.q)).slice(0, Math.max(0, counts[st] - have))
         .forEach((p, i) => rest.push({ ...p, id: prefix + String(have + i + 1).padStart(2, '0') }));
     }
+    // Custom questions are asked alongside the generated set, on every engine.
+    rest.push(...customSpecs);
     specs = [...pilot, ...rest];
     observations = [...pilotObs, ...(rest.length ? await measure(rest) : [])];
   } catch (err: any) {
@@ -516,7 +527,7 @@ async function runDiagnostic(jobId: string) {
     await event(jobId, 'presence.failed', { error: err?.message });
   }
 
-  if (!specs.length) specs = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries);
+  if (!specs.length) specs = [...buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries, undefined, brandName), ...customSpecs];
 
   let presence: ReturnType<typeof buildPresenceReportFields> | null = null;
   if (observations.length) {
@@ -586,6 +597,7 @@ async function runDiagnostic(jobId: string) {
     presence,
     observations,
     specs,
+    questionMethod: questionMethod ? { ...questionMethod, brandName, unbrandedShare: Number(process.env.AXO_UNBRANDED_SHARE || 0.6) } : null,
   });
 
   const headlineScore = presence ? presence.aeoPresenceScore : blended.score;
@@ -628,18 +640,43 @@ async function runDiagnostic(jobId: string) {
 // its own client from its bundled ioredis. This avoids the ioredis/bullmq
 // duplicate-package type conflict.
 
+// While this process is working on a job, touch it every 2 minutes. Only a worker that died
+// (crash, deploy, out of memory) stops the heartbeat, so the watchdog fails only truly dead jobs,
+// not live ones waiting their turn for a shared AI engine.
+const HEARTBEAT_MS = Number(process.env.AXO_HEARTBEAT_MS || 2 * 60 * 1000);
+
 new Worker('axo-diagnostic', async bullJob => {
   const { jobId } = bullJob.data as { jobId: string };
+  const beat = setInterval(() => { touchJob(jobId).catch(() => undefined); }, HEARTBEAT_MS);
   try {
     return await runDiagnostic(jobId);
   } catch (err: any) {
     await updateJob(jobId, { status: 'failed', stage: 'failed', error: err?.message || String(err) });
     await event(jobId, 'job.failed', { error: err?.message || String(err) });
     throw err;
+  } finally {
+    clearInterval(beat);
   }
-}, { connection: { url: config.redisUrl, maxRetriesPerRequest: null }, concurrency: config.jobConcurrency });
+}, {
+  connection: { url: config.redisUrl, maxRetriesPerRequest: null },
+  concurrency: config.jobConcurrency,
+  // A busy worker (big crawls parsing HTML) can block Node long enough to miss BullMQ's default
+  // 30s lock renewal. BullMQ then treats the job as stalled and hands it out again while the first
+  // copy still runs. A 5 minute lock stops that double run.
+  lockDuration: Number(process.env.AXO_LOCK_MS || 5 * 60 * 1000),
+  stalledInterval: Number(process.env.AXO_LOCK_MS || 5 * 60 * 1000),
+  maxStalledCount: 2,
+});
 
 console.log(`[AXO worker] running with concurrency=${config.jobConcurrency}`);
+
+// Memory in the log every minute, so an out-of-memory restart shows up in Render's logs.
+setInterval(() => {
+  const m = process.memoryUsage();
+  const mb = (n: number) => Math.round(n / 1048576);
+  console.log(`[memory] rss=${mb(m.rss)}MB heap=${mb(m.heapUsed)}/${mb(m.heapTotal)}MB`);
+}, 60 * 1000).unref();
+process.on('SIGTERM', () => { console.warn('[AXO worker] SIGTERM received (deploy or restart)'); });
 const STALE_THRESHOLD_MS = Number(process.env.AXO_STALE_JOB_MS || 15 * 60 * 1000);
 const STALE_CHECK_INTERVAL_MS = Number(process.env.AXO_STALE_CHECK_INTERVAL_MS || 2 * 60 * 1000);
 
