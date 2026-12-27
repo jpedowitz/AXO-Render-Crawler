@@ -25,6 +25,9 @@ import {
 import { ensurePresenceSchema } from '../migrate.js';
 import { checkAiAccess } from '../aiAccess.js';
 import { archivePages } from '../archive.js';
+import { loadArchive, saveArchive } from '../archiveCache.js';
+import { ensurePageCache, loadSavedPages } from '../pageCache.js';
+import { diagnosticQueue } from '../queue.js';
 import { writeAxoResultToHubSpot } from '../hubspot.js';
 
 requireConfig();
@@ -171,7 +174,13 @@ async function scoreCompetitorSite(
 
 // ── Page cache annotation ─────────────────────────────────────────────
 
-async function annotatePageChangesAndUpdateCache(domain: string, pages: CrawledPage[]) {
+/**
+ * Marks changed pages and updates the page cache. `fresh` says which pages were just downloaded from
+ * the live site: only those save their content and fetch time, so a page kept from an earlier crawl
+ * still ages out, and archive copies never pass for a live crawl.
+ */
+async function annotatePageChangesAndUpdateCache(domain: string, pages: CrawledPage[], fresh: (p: CrawledPage) => boolean = () => false) {
+  await ensurePageCache();
   const batchSize = 100;
   for (let offset = 0; offset < pages.length; offset += batchSize) {
     const batch = pages.slice(offset, offset + batchSize);
@@ -188,13 +197,17 @@ async function annotatePageChangesAndUpdateCache(domain: string, pages: CrawledP
 
     const values: unknown[] = [];
     const placeholders = batch.map((p, i) => {
-      const base = i * 9;
-      values.push(domain, p.url, p.contentHash, p.title, p.contentType, p.wordCount, p.aeoSignal, JSON.stringify(p.classification || {}), p.excerpt);
-      return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9})`;
+      const base = i * 11;
+      const isFresh = fresh(p);
+      // The saved copy leaves out the page text (up to 5,000 characters) that nothing after the crawl reads.
+      const { text: _text, ...saved } = p;
+      values.push(domain, p.url, p.contentHash, p.title, p.contentType, p.wordCount, p.aeoSignal, JSON.stringify(p.classification || {}), p.excerpt,
+        isFresh ? JSON.stringify(saved) : null, isFresh ? new Date() : null);
+      return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11})`;
     }).join(',');
 
     await query(
-      `insert into axo_page_cache (domain, url, content_hash, title, content_type, word_count, aeo_signal, classification, excerpt)
+      `insert into axo_page_cache (domain, url, content_hash, title, content_type, word_count, aeo_signal, classification, excerpt, page, fetched_at)
        values ${placeholders}
        on conflict (domain, url) do update set
          content_hash = excluded.content_hash,
@@ -204,6 +217,8 @@ async function annotatePageChangesAndUpdateCache(domain: string, pages: CrawledP
          aeo_signal = excluded.aeo_signal,
          classification = excluded.classification,
          excerpt = excluded.excerpt,
+         page = coalesce(excluded.page, axo_page_cache.page),
+         fetched_at = coalesce(excluded.fetched_at, axo_page_cache.fetched_at),
          last_seen_at = now()`,
       values
     );
@@ -321,6 +336,7 @@ async function runDiagnostic(jobId: string) {
   // AI crawler access from robots.txt, read alongside the crawl.
   const aiAccessCheck = checkAiAccess(job.domain).catch(() => null);
 
+  const crawlStats = { reused: 0, fetched: 0, fallback: 0, reusedUrls: new Set<string>() };
   let pages = upload ? upload.pages : await crawlSite({
     startUrl: job.start_url,
     domain: job.domain,
@@ -331,25 +347,37 @@ async function runDiagnostic(jobId: string) {
     concurrency: config.crawlConcurrency,
     perHostConcurrency: config.crawlPerHostConcurrency,
     onProgress: (fetched, total) => { updateProgress(jobId, fetched, total).catch(() => undefined); },
+    reuse: (urls) => loadSavedPages(job.domain, urls),
+    stats: crawlStats,
   });
+  const incremental = !upload && pages.length > 0 && crawlStats.reusedUrls.size > 0
+    ? { reused: crawlStats.reused, fallback: crawlStats.fallback, downloaded: crawlStats.fetched } : null;
 
   // The site refused the live crawl: read the copies public archives already hold instead,
   // and label the report so nobody mistakes them for a live crawl.
-  let crawlSource: Record<string, unknown> = { kind: upload ? 'upload' : 'live' };
+  let crawlSource: Record<string, unknown> = { kind: upload ? 'upload' : 'live', ...(incremental ? { incremental } : {}) };
   if (!upload && pages.length === 0) {
     await updateJob(jobId, { stage: 'archive' });
     console.log(`[archive] ${job.domain}: live crawl returned 0 pages; trying public archives`);
-    const arch = await archivePages(job.domain, job.max_pages);
-    console.log(`[archive] ${job.domain}: ${arch.pages.length} pages from ${arch.source ?? 'no archive'} (${arch.capturedFrom ?? '-'} to ${arch.capturedTo ?? '-'})`);
+    // Pages a recheck saved after an outage come first; otherwise search the archives now.
+    const saved = await loadArchive(job.domain).catch(() => null);
+    const arch = saved ?? await archivePages(job.domain, job.max_pages);
+    if (!saved && arch.pages.length) await saveArchive(job.domain, arch).catch(() => undefined);
+    console.log(`[archive] ${job.domain}: ${arch.pages.length} pages from ${arch.source ?? 'no archive'}${saved ? ' (saved)' : ''} (${arch.capturedFrom ?? '-'} to ${arch.capturedTo ?? '-'})`);
     if (arch.pages.length) {
       pages = arch.pages;
       crawlSource = { kind: 'archive', archive: arch.source, listed: arch.listed, capturedFrom: arch.capturedFrom, capturedTo: arch.capturedTo, liveBlocked: true };
+    } else if (!arch.reachable) {
+      // No archive answered: an outage, not proof that no copies exist. Check again later.
+      const at = await scheduleArchiveRecheck(job.domain, job.max_pages, 1);
+      crawlSource = { kind: 'live', liveBlocked: true, archiveUnavailable: true, recheckAt: at };
     } else {
-      crawlSource = { kind: 'live', liveBlocked: true };
+      crawlSource = { kind: 'live', liveBlocked: true, archiveEmpty: true };
     }
   }
 
-  await annotatePageChangesAndUpdateCache(job.domain, pages);
+  const liveCrawl = !upload && crawlSource.kind === 'live';
+  await annotatePageChangesAndUpdateCache(job.domain, pages, (p) => liveCrawl && !crawlStats.reusedUrls.has(p.url));
   await bulkUpsertPages(jobId, pages);
 
   const summary = reducePages(pages);
@@ -664,12 +692,40 @@ async function runDiagnostic(jobId: string) {
 // its own client from its bundled ioredis. This avoids the ioredis/bullmq
 // duplicate-package type conflict.
 
+// ── Archive rechecks ──────────────────────────────────────────────────
+// When no archive answers during a run, check again after 2, 6 and 24 hours. A recheck only reads
+// archived pages and saves them; it makes no AI calls. The app sees the saved pages and starts a run.
+const RECHECK_DELAYS_MS = [2, 6, 24].map(h => h * 60 * 60 * 1000);
+
+async function scheduleArchiveRecheck(domain: string, maxPages: number, attempt: number): Promise<string | null> {
+  const delay = RECHECK_DELAYS_MS[attempt - 1];
+  if (delay == null) return null;
+  await diagnosticQueue.add('archive-recheck', { domain, maxPages, attempt }, { delay, jobId: `archive-${domain}-${attempt}-${Date.now()}`, attempts: 1 });
+  return new Date(Date.now() + delay).toISOString();
+}
+
+async function archiveRecheck(data: { domain: string; maxPages: number; attempt: number }) {
+  if (await loadArchive(data.domain).catch(() => null)) return; // already saved
+  console.log(`[archive] recheck ${data.attempt} for ${data.domain}`);
+  const arch = await archivePages(data.domain, data.maxPages);
+  if (arch.pages.length) {
+    await saveArchive(data.domain, arch);
+    console.log(`[archive] recheck ${data.domain}: saved ${arch.pages.length} pages from ${arch.source}`);
+  } else if (!arch.reachable) {
+    const at = await scheduleArchiveRecheck(data.domain, data.maxPages, data.attempt + 1);
+    console.log(`[archive] recheck ${data.domain}: archives still unavailable${at ? `; next check ${at}` : '; no more checks'}`);
+  } else {
+    console.log(`[archive] recheck ${data.domain}: archives answered but hold no copies`);
+  }
+}
+
 // While this process is working on a job, touch it every 2 minutes. Only a worker that died
 // (crash, deploy, out of memory) stops the heartbeat, so the watchdog fails only truly dead jobs,
 // not live ones waiting their turn for a shared AI engine.
 const HEARTBEAT_MS = Number(process.env.AXO_HEARTBEAT_MS || 2 * 60 * 1000);
 
 new Worker('axo-diagnostic', async bullJob => {
+  if (bullJob.name === 'archive-recheck') return archiveRecheck(bullJob.data);
   const { jobId } = bullJob.data as { jobId: string };
   const beat = setInterval(() => { touchJob(jobId).catch(() => undefined); }, HEARTBEAT_MS);
   try {
