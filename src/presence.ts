@@ -37,6 +37,7 @@ export type QuerySpec = {
   stage: string;     // unaware | aware | compare | consider | decide
   persona: string;   // persona this query is tagged to ('' if category-level)
   branded?: boolean; // false when the question does not name the brand, so AI must choose a provider
+  custom?: boolean;  // added by the client or strategist, not generated
   q: string;
 };
 
@@ -115,6 +116,31 @@ export function clip(text: string, max: number): string {
  * (100 minus the stage score), with at least `min` per stage so every stage stays measurable.
  * Largest-remainder rounding, so the counts always add up to `total`.
  */
+/**
+ * Questions a client or strategist added. Kept as written, tagged custom, with ids X01, X02...
+ * A question that names the brand counts as branded.
+ */
+export function customQuerySpecs(list: unknown, brandName: string, domain: string, max = 25): QuerySpec[] {
+  const STAGE_SET = new Set(['unaware', 'aware', 'compare', 'consider', 'decide']);
+  const names = [brandName, domain.split('.')[0], domain].map(n => String(n || '').toLowerCase()).filter(n => n.length > 2);
+  const out: QuerySpec[] = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const q = String((raw as any)?.q ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (q.length < 8 || out.some(o => o.q.toLowerCase() === q.toLowerCase())) continue;
+    const st = String((raw as any)?.stage ?? '').toLowerCase();
+    out.push({
+      id: 'X' + String(out.length + 1).padStart(2, '0'),
+      stage: STAGE_SET.has(st) ? st : 'compare',
+      persona: '',
+      q,
+      branded: names.some(n => q.toLowerCase().includes(n)),
+      custom: true,
+    });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 export function stageQuestionCounts(stageScores: Record<string, number>, total = 100, min = 8): Record<string, number> {
   const stages = ['unaware', 'aware', 'compare', 'consider', 'decide'];
   const weak = stages.map(s => Math.max(5, 100 - (Number.isFinite(stageScores[s]) ? stageScores[s] : 50)));
@@ -150,9 +176,11 @@ export function buildQuerySpecs(
   },
   competitorDomains: string[],
   stageScores: Record<string, number>,
-  countsOverride?: Record<string, number>
+  countsOverride?: Record<string, number>,
+  brandName?: string
 ): QuerySpec[] {
-  const dn = domain.split('.')[0];
+  // Branded questions name the company as buyers say it ("The Pedowitz Group"), not the domain stem ("pedowitzgroup").
+  const dn = String(brandName || '').trim() || domain.split('.')[0];
   // Clean persona labels: the model emits "Role - descriptor"; keep the role,
   // drop the descriptor and any trailing dash so labels read cleanly.
   const P = (personas.length ? personas : ['buyers', 'decision makers'])
@@ -542,8 +570,9 @@ function hostOf(u: string): string {
 }
 
 function buildMatcher(name: string): RegExp {
-  // word-ish boundary, case-insensitive; escapes regex chars
-  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // word-ish boundary, case-insensitive; escapes regex chars. A leading "The" is optional:
+  // answers say "Pedowitz Group" as often as "The Pedowitz Group".
+  const esc = name.trim().replace(/^the\s+/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, 'i');
 }
 
