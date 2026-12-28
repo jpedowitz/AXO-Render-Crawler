@@ -8,10 +8,12 @@ import { blendScores, deterministicScore } from '../scorer.js';
 import { buildReport, deriveStageScores } from '../report.js';
 import { simulateCitationReadiness } from '../citation.js';
 import { maybeStorePageEmbeddings } from '../embeddings.js';
+import { buildPageIndex, checkGaps, measureBreadth, siteTopics } from '../breadth.js';
 import { event, updateJob, updateProgress, touchJob, ensureUploadTable, loadUpload, pruneUploads } from '../api/jobService.js';
 import {
   buildQuerySpecs,
   customQuerySpecs,
+  fixedQuerySpecs,
   stageQuestionCounts,
   measuredStageScores,
   measurePresence,
@@ -410,13 +412,35 @@ async function runDiagnostic(jobId: string) {
 
   // ── Phase 2: LLM scoring (crawl analysis) ─────────────────────────
   await updateJob(jobId, { stage: 'scoring' });
-  const prompt = buildCompactPrompt(job.domain, summary);
+  // Every page read, indexed once. The summary gets a topic map of the whole site; its gaps are then checked
+  // against every page (a gap a page already covers is reported as covered), and breadth is measured on them.
+  const pageIndex = buildPageIndex(pages, String(job.metadata?.brand || ''), job.domain);
+  const topics = siteTopics(pageIndex, 40, pageIndex.pages.length >= 1000 ? 5 : 3);
+  const prompt = buildCompactPrompt(job.domain, summary, topics);
   const llmPanel = await runLLMPanel(prompt);
   const blended = blendScores(summary, llmPanel);
 
   const bestIntel =
     llmPanel.find(r => r.engine === 'claude' && r.ok && r.data)?.data ||
     llmPanel.find(r => r.ok && r.data)?.data || {};
+
+  const coveredGaps: { gap: string; url: string; title: string }[] = [];
+  for (const key of ['topContentGaps', 'missingFAQOpportunities'] as const) {
+    if (!Array.isArray(bestIntel[key])) continue;
+    const { open, covered } = checkGaps(pageIndex, bestIntel[key]);
+    bestIntel[key] = open;
+    coveredGaps.push(...covered);
+  }
+  if (coveredGaps.length) console.log(`[worker] ${job.domain}: ${coveredGaps.length} AI-written gaps are already covered by a page`);
+
+  // A locked question set from the app: every run asks the same questions, so a score change means AI or the
+  // site changed, not the test. Its audiences replace the summary's, so clusters line up with the questions.
+  const fixedSpecs = fixedQuerySpecs(job.metadata?.fixedQuestions);
+  if (fixedSpecs) {
+    const audiences = [...new Set(fixedSpecs.map(s => s.persona).filter(Boolean))];
+    if (audiences.length) bestIntel.buyerPersonas = audiences;
+    console.log(`[worker] ${job.domain}: asking the workspace's ${fixedSpecs.length} locked questions`);
+  }
 
   // ── Phase 3: Competitor discovery ────────────────────────────────
   // Older jobs stored domains as strings; newer ones store { name, domain } (domain may be null).
@@ -550,6 +574,13 @@ async function runDiagnostic(jobId: string) {
   let observations: PresenceObservation[] = [];
   let questionMethod: Record<string, unknown> | null = null;
   try {
+    if (fixedSpecs) {
+      const known = new Set(fixedSpecs.map(s => s.q.toLowerCase()));
+      specs = [...fixedSpecs, ...customSpecs.filter(c => !known.has(c.q.toLowerCase()))];
+      questionMethod = { source: 'fixed', fixed: fixedSpecs.length, customQuestions: customSpecs.length };
+      await event(jobId, 'presence.allocation', { source: 'fixed', questions: specs.length });
+      observations = await measure(specs);
+    } else {
     const pilot = buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries,
       Object.fromEntries(STAGE_LIST.map(s => [s, PILOT])), brandName);
     const pilotObs = await measure(pilot);
@@ -572,11 +603,13 @@ async function runDiagnostic(jobId: string) {
     rest.push(...customSpecs);
     specs = [...pilot, ...rest];
     observations = [...pilotObs, ...(rest.length ? await measure(rest) : [])];
+    }
   } catch (err: any) {
     console.warn(`[presence] measurement failed; report will mark presence unmeasured: ${err?.message}`);
     await event(jobId, 'presence.failed', { error: err?.message });
   }
 
+  if (!specs.length && fixedSpecs) specs = [...fixedSpecs, ...customSpecs];
   if (!specs.length) specs = [...buildQuerySpecs(job.domain, personasForQueries, bestIntel, competitorNames, stageScoresForQueries, undefined, brandName), ...customSpecs];
 
   let presence: ReturnType<typeof buildPresenceReportFields> | null = null;
@@ -639,6 +672,10 @@ async function runDiagnostic(jobId: string) {
     }
   }
 
+  // Breadth: how many of the buyer questions just measured the site's pages answer, and in how many pages.
+  const contentBreadth = measureBreadth(pageIndex, specs);
+  if (contentBreadth) console.log(`[worker] ${job.domain}: breadth ${contentBreadth.score} (${contentBreadth.answered}/${contentBreadth.questions} questions answered, ${contentBreadth.deep} in depth, ${contentBreadth.pagesIndexed} pages)`);
+
   // ── Phase 5: Build and store report ──────────────────────────────
   await updateJob(jobId, { stage: 'reporting' });
   const report = buildReport({
@@ -651,6 +688,8 @@ async function runDiagnostic(jobId: string) {
   });
 
   (report as any).axoSnapshot.crawlSource = crawlSource;
+  (report as any).contentBreadth = contentBreadth;
+  (report as any).coveredGaps = coveredGaps;
   (report as any).aiAccess = await aiAccessCheck;
 
   const headlineScore = presence ? presence.aeoPresenceScore : blended.score;
