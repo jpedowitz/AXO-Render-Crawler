@@ -1,4 +1,5 @@
 import type { CrawledPage } from './crawler.js';
+import type { SiteTopic } from './breadth.js';
 
 export function reducePages(pages: CrawledPage[]) {
   const scorable = pages.filter(p => p.classification?.action !== 'ignore');
@@ -47,8 +48,13 @@ function countSignals(pages: CrawledPage[]) {
   return out;
 }
 
-export function buildCompactPrompt(domain: string, summary: ReturnType<typeof reducePages>) {
-  const top = summary.recommendedPagesForLLM.slice(0, 12).map(p => ({
+/**
+ * The prompt for the crawl summary (personas, category, buyer problems, gaps). It carries a topic map built from
+ * every page read, with each topic's best page, so the summary describes the whole site rather than the dozen
+ * highest-priority pages, which on a large site are a narrow and shifting slice.
+ */
+export function buildCompactPrompt(domain: string, summary: ReturnType<typeof reducePages>, topics: SiteTopic[] = []) {
+  const top = summary.recommendedPagesForLLM.slice(0, topics.length ? 8 : 12).map(p => ({
     title: p.title.slice(0, 90),
     url: p.url,
     type: p.contentType,
@@ -80,7 +86,10 @@ Low AEO pages: ${summary.lowAeo}
 Top signals: ${JSON.stringify(summary.topSignals)}
 Changed pages: ${summary.changedPages.length}
 
-Top pages:
+${topics.length ? `Whole-site topic map (built from all ${summary.pagesFetched} pages; pages per topic, then the topic's best page). Base personas, category, buyer problems and gaps on the whole map, not only the top pages:
+${topics.map(t => `- ${t.topic}: ${t.pages} pages. Best: ${t.best.title.slice(0, 90)} (aeo:${t.best.aeo})\n  excerpt: ${t.best.excerpt.slice(0, 160)}`).join('\n')}
+
+` : ''}Top pages:
 ${top.map(p => `- ${p.title} (aeo:${p.aeo}, signals:${p.signals.join(',')})\n  excerpt: ${p.excerpt}`).join('\n')}
 
 ${changed.length ? `Changed pages since last scan:\n${changed.map(p => `- ${p.title} (aeo:${p.aeo})`).join('\n')}` : ''}

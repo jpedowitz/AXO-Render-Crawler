@@ -6,6 +6,8 @@ import { URL } from 'url';
 // ── Types ────────────────────────────────────────────────────────────
 
 export interface CrawledPage {
+  /** Scoring version the page was scored with (see SCORING_VERSION). Missing = version 1. */
+  scoring?: number;
   url: string;
   title: string;
   statusCode: number;
@@ -134,15 +136,43 @@ function commercialIntentScore(url: string): number {
 }
 
 // ── AEO signal scorer ────────────────────────────────────────────────
+// Scores what a reader (or an AI assistant) gets from the page: visible text only. Until scoring version 2 the
+// text included CSS and JavaScript, which inflated word counts (2,154 counted, 670 visible) and set off signal
+// words ("top: 0" in CSS read as proof language). FAQ schema is still read from the raw page, since it lives in
+// a script. Keep in step with the app's src/domain/page-score.ts.
+export const SCORING_VERSION = 2;
 
-function scoreAeo(html: string, url: string): {
+/** Removes every <tag>...</tag> block (or <!-- ... -->) in one linear pass. An unclosed block runs to the end. */
+function dropBlocks(html: string, tag: string): string {
+  const lower = html.toLowerCase();
+  const open = tag === '!--' ? '<!--' : `<${tag}`;
+  const close = tag === '!--' ? '-->' : `</${tag}>`;
+  let out = '', at = 0;
+  for (;;) {
+    let i = lower.indexOf(open, at);
+    while (i >= 0 && tag !== '!--' && !/[\s>/]/.test(lower[i + open.length] ?? '>')) i = lower.indexOf(open, i + 1);
+    if (i < 0) return out + html.slice(at);
+    const end = lower.indexOf(close, i + open.length);
+    out += html.slice(at, i) + ' ';
+    at = end < 0 ? html.length : end + close.length;
+  }
+}
+
+/** The page's visible text: scripts, styles, SVG, templates and comments removed, then tags. */
+export function visibleText(html: string): string {
+  let h = html;
+  for (const t of ['script', 'style', 'noscript', 'svg', 'template', '!--']) h = dropBlocks(h, t);
+  return h.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function scoreAeo(html: string, _url?: string): {
   score: number; signals: string[]; excerpt: string; wordCount: number; text: string;
 } {
   const signals: string[] = [];
-  const lower = html.toLowerCase();
+  const text = visibleText(html);
+  const lower = text.toLowerCase();
 
-  if (lower.includes('"@type": "faqpage"') || lower.includes('"@type":"faqpage"') || lower.includes('faqpage'))
-    signals.push('faq_schema');
+  if (html.toLowerCase().includes('faqpage')) signals.push('faq_schema');
   if (/\b(best|top|leading|trusted|proven|certified|award|recognized)\b/.test(lower))
     signals.push('proof_language');
   if (/\b(vs\.|versus|compare|better than|alternative|difference between|compared to)\b/.test(lower))
@@ -153,8 +183,6 @@ function scoreAeo(html: string, url: string): {
     signals.push('decision_language');
   if (/<h[1-6]/i.test(html)) signals.push('heading_structure');
 
-  // <[^<>]*> runs in linear time; <[^>]+> took seconds on text with many '<' and no '>'. Same pattern as the app's scorer.
-  const text = html.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   const wordCount = text.split(' ').filter(Boolean).length;
   const excerpt = text.substring(0, 300);
   const score = Math.min(
@@ -359,7 +387,7 @@ export function pageFromHtml(url: string, html: string, statusCode: number, cont
   const ci = commercialIntentScore(url);
   const aiRel = score >= 6 ? 3 : score >= 4 ? 2 : 1;
   return {
-    url: own(url), title: own(title), statusCode,
+    scoring: SCORING_VERSION, url: own(url), title: own(title), statusCode,
     contentType: ct.split(';')[0].trim(),
     wordCount, aeoSignal: score, signals, excerpt: own(excerpt), contentHash, changed: true, type, text: own(text),
     classification: {

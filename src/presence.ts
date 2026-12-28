@@ -141,6 +141,27 @@ export function customQuerySpecs(list: unknown, brandName: string, domain: strin
   return out;
 }
 
+/**
+ * A workspace's locked question set, sent back by the app so every run asks the same questions and scores
+ * compare like with like. Returns null unless at least 20 well-formed questions arrive.
+ */
+export function fixedQuerySpecs(list: unknown, max = 200): QuerySpec[] | null {
+  const STAGE_SET = new Set(['unaware', 'aware', 'compare', 'consider', 'decide']);
+  const out: QuerySpec[] = [];
+  const ids = new Set<string>(), texts = new Set<string>();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const r = raw as any;
+    const id = String(r?.id ?? '').trim().slice(0, 12);
+    const q = String(r?.q ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const stage = String(r?.stage ?? '').toLowerCase();
+    if (!id || q.length < 8 || !STAGE_SET.has(stage) || ids.has(id) || texts.has(q.toLowerCase())) continue;
+    ids.add(id); texts.add(q.toLowerCase());
+    out.push({ id, stage, persona: String(r?.persona ?? '').slice(0, 120), q, branded: r?.branded !== false });
+    if (out.length >= max) break;
+  }
+  return out.length >= 20 ? out : null;
+}
+
 export function stageQuestionCounts(stageScores: Record<string, number>, total = 100, min = 8): Record<string, number> {
   const stages = ['unaware', 'aware', 'compare', 'consider', 'decide'];
   const weak = stages.map(s => Math.max(5, 100 - (Number.isFinite(stageScores[s]) ? stageScores[s] : 50)));

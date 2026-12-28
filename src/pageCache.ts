@@ -5,7 +5,7 @@
  * Uses the existing axo_page_cache table (one row per domain and URL) with two added columns.
  */
 import { query } from './db.js';
-import { fallbackDays, type CachedPage, type CrawledPage } from './crawler.js';
+import { fallbackDays, SCORING_VERSION, type CachedPage, type CrawledPage } from './crawler.js';
 
 let ensured = false;
 export async function ensurePageCache() {
@@ -24,8 +24,10 @@ export async function loadSavedPages(domain: string, urls: string[]): Promise<Ma
     const rows = await query<{ url: string; page: CrawledPage; fetched_at: Date }>(
       `select url, page, fetched_at from axo_page_cache
         where domain = $1 and url = any($2::text[]) and page is not null
-          and fetched_at > now() - ($3::int * interval '1 day')`,
-      [domain, urls.slice(i, i + 1000), days]
+          and fetched_at > now() - ($3::int * interval '1 day')
+          and coalesce((page->>'scoring')::int, 1) >= $4`,
+      // A page saved under older scoring is downloaded and scored again, so one report never mixes two scorings.
+      [domain, urls.slice(i, i + 1000), days, SCORING_VERSION]
     );
     for (const r of rows) out.set(r.url, { page: r.page, fetchedAt: new Date(r.fetched_at).getTime() });
   }
