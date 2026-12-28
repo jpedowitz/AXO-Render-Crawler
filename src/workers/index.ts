@@ -689,6 +689,9 @@ async function runDiagnostic(jobId: string) {
 
   (report as any).axoSnapshot.crawlSource = crawlSource;
   (report as any).contentBreadth = contentBreadth;
+  // What the site already covers, from every page read: the topic plan reuses these pages instead of proposing new ones.
+  // Up to 150 topics for the report (the summary prompt gets the largest 40), each with its weakest pages to optimize.
+  (report as any).siteTopics = siteTopics(pageIndex, 150, pageIndex.pages.length >= 1000 ? 5 : 3).map(t => ({ topic: t.topic, pages: t.pages, top: t.top, weakest: t.weakest }));
   (report as any).coveredGaps = coveredGaps;
   (report as any).aiAccess = await aiAccessCheck;
 
