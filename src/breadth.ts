@@ -43,7 +43,7 @@ export function topicTerms(s: string, brandWords: Set<string> = new Set()): stri
 }
 
 export type PageIndex = {
-  pages: { url: string; title: string; excerpt: string; aeo: number; titleTerms: Set<string> }[];
+  pages: { url: string; title: string; excerpt: string; aeo: number; words: number; signals: string[]; titleTerms: Set<string> }[];
   /** term -> indexes of pages whose title or text contains it */
   postings: Map<string, number[]>;
   brandWords: Set<string>;
@@ -59,7 +59,7 @@ export function buildPageIndex(pages: CrawledPage[], brand: string, domain: stri
     if (p.classification?.action === 'ignore') continue;
     const i = out.pages.length;
     const titleTerms = new Set(topicTerms(p.title, brandWords));
-    out.pages.push({ url: p.url, title: p.title, excerpt: String(p.excerpt || '').slice(0, 200), aeo: p.aeoSignal, titleTerms });
+    out.pages.push({ url: p.url, title: p.title, excerpt: String(p.excerpt || '').slice(0, 200), aeo: p.aeoSignal, words: p.wordCount, signals: p.signals, titleTerms });
     const terms = new Set([...titleTerms, ...topicTerms(`${p.excerpt || ''} ${p.text || ''}`, brandWords)]);
     for (const t of terms) {
       const list = out.postings.get(t);
@@ -115,7 +115,7 @@ export type ContentBreadth = {
   deep: number;
   pagesIndexed: number;
   topics: { topic: string; pages: number }[];
-  byQuestion: { id: string; stage: string; q: string; pages: number; best: string | null }[];
+  byQuestion: { id: string; stage: string; q: string; pages: number; best: string | null; top: { url: string; title: string }[] }[];
 };
 
 /** Breadth over the run's buyer questions, plus the site's largest topic groups by page title. */
@@ -128,7 +128,7 @@ export function measureBreadth(index: PageIndex, specs: { id: string; stage: str
   if (!usable.length || !index.pages.length) return null;
   const byQuestion = usable.map((s) => {
     const found = pagesAnswering(index, s.q, s.ignore);
-    return { id: s.id, stage: s.stage, q: s.q, pages: found.length, best: found[0]?.url ?? null };
+    return { id: s.id, stage: s.stage, q: s.q, pages: found.length, best: found[0]?.url ?? null, top: found.slice(0, 3) };
   });
   const answered = byQuestion.filter((q) => q.pages >= 1).length;
   const deep = byQuestion.filter((q) => q.pages >= DEPTH_PAGES).length;
@@ -136,11 +136,19 @@ export function measureBreadth(index: PageIndex, specs: { id: string; stage: str
   return { score, questions: usable.length, answered, deep, pagesIndexed: index.pages.length, topics: topTopics(index), byQuestion };
 }
 
-export type SiteTopic = { topic: string; pages: number; best: { url: string; title: string; excerpt: string; aeo: number } };
+/** What a page lacks among the signals the score counts, plus "short" under 500 visible words. */
+export const SIGNALS = ['faq_schema', 'proof_language', 'comparison_language', 'ai_language', 'decision_language', 'heading_structure'] as const;
+function lacks(p: { signals: string[]; words: number }): string[] {
+  return [...SIGNALS.filter((s) => !p.signals.includes(s)), ...(p.words < 500 ? ['short'] : [])];
+}
+
+export type TopicPage = { url: string; title: string; aeo: number; lacks: string[] };
+export type SiteTopic = { topic: string; pages: number; best: { url: string; title: string; excerpt: string; aeo: number }; top: { url: string; title: string }[]; weakest: TopicPage[] };
 
 /**
- * The site's topics: two-word title phrases shared by well-scored pages (a page counts once, under its most
- * common phrase), largest first, each with its best page. Built from every page the run read.
+ * The site's topics: two-word title phrases shared by at least minPages pages (a page counts once, under its
+ * most common phrase), largest first. Each has its best pages and its weakest (score under 7, lowest first,
+ * with what each lacks), so a plan can optimize the pages a topic already has. Built from every page read.
  */
 export function siteTopics(index: PageIndex, limit = 40, minPages = 5): SiteTopic[] {
   const df = new Map<string, number>();
@@ -148,19 +156,21 @@ export function siteTopics(index: PageIndex, limit = 40, minPages = 5): SiteTopi
     const w = topicTerms(title, index.brandWords);
     return [...new Set(w.slice(1).map((x, k) => `${w[k]} ${x}`))];
   };
-  const good = index.pages.filter((p) => p.aeo >= 6);
-  for (const p of good) for (const ph of phrasesOf(p.title)) df.set(ph, (df.get(ph) ?? 0) + 1);
+  const all = index.pages;
+  for (const p of all) for (const ph of phrasesOf(p.title)) df.set(ph, (df.get(ph) ?? 0) + 1);
   const ranked = [...df].filter(([, n]) => n >= minPages).sort((a, b) => b[1] - a[1]).map(([ph]) => ph);
   const rank = new Map(ranked.map((ph, k) => [ph, k]));
-  const groups = new Map<string, typeof good>();
-  for (const p of good) {
+  const groups = new Map<string, typeof all>();
+  for (const p of all) {
     const best = phrasesOf(p.title).filter((ph) => rank.has(ph)).sort((a, b) => rank.get(a)! - rank.get(b)!)[0];
     if (best) { const g = groups.get(best); if (g) g.push(p); else groups.set(best, [p]); }
   }
   return [...groups].filter(([, g]) => g.length >= minPages).sort((a, b) => b[1].length - a[1].length).slice(0, limit)
     .map(([topic, g]) => {
-      const top = [...g].sort((x, y) => y.aeo - x.aeo || y.excerpt.length - x.excerpt.length)[0];
-      return { topic, pages: g.length, best: { url: top.url, title: top.title, excerpt: top.excerpt, aeo: top.aeo } };
+      const sorted = [...g].sort((x, y) => y.aeo - x.aeo || y.excerpt.length - x.excerpt.length);
+      const top = sorted[0];
+      const weakest = sorted.filter((p) => p.aeo < 7).reverse().slice(0, 10).map((p) => ({ url: p.url, title: p.title, aeo: p.aeo, lacks: lacks(p) }));
+      return { topic, pages: g.length, best: { url: top.url, title: top.title, excerpt: top.excerpt, aeo: top.aeo }, top: sorted.slice(0, 8).map((p) => ({ url: p.url, title: p.title })), weakest };
     });
 }
 
