@@ -16,9 +16,36 @@ export type CreateJobInput = {
   pages?: unknown[];
 };
 
-/** Crawl files uploaded with a job, used once by the worker and then deleted. */
+/**
+ * Crawl files uploaded with a job, used once by the worker and then deleted. Saved in parts of a few hundred pages:
+ * one 65 MB jsonb value for an 11,763-page HubSpot upload made Postgres drop the connection. axo_job_uploads (one row
+ * per job) is still read for jobs saved before parts existed.
+ */
 export async function ensureUploadTable() {
   await query(`create table if not exists axo_job_uploads (job_id text primary key, pages jsonb not null, created_at timestamptz not null default now())`);
+  await query(`create table if not exists axo_job_upload_parts (job_id text not null, part int not null, pages jsonb not null, created_at timestamptz not null default now(), primary key (job_id, part))`);
+}
+
+const UPLOAD_PART = 400;
+
+export async function saveUpload(jobId: string, pages: unknown[]) {
+  for (let i = 0, part = 0; i < pages.length; i += UPLOAD_PART, part++) {
+    await query(`insert into axo_job_upload_parts (job_id, part, pages) values ($1,$2,$3)`, [jobId, part, JSON.stringify(pages.slice(i, i + UPLOAD_PART))]);
+  }
+}
+
+/** The pages uploaded with a job, in order, or null when it has none. */
+export async function loadUpload<T>(jobId: string): Promise<T[] | null> {
+  const parts = await query<{ pages: T[] }>(`select pages from axo_job_upload_parts where job_id = $1 order by part`, [jobId]);
+  if (parts.length) return parts.flatMap((p) => p.pages);
+  const old = await one<{ pages: T[] }>('select pages from axo_job_uploads where job_id = $1', [jobId]);
+  return old ? old.pages : null;
+}
+
+/** Uploads are kept a week so a retried job still has its file, then removed. */
+export async function pruneUploads() {
+  await query(`delete from axo_job_uploads where created_at < now() - interval '7 days'`);
+  await query(`delete from axo_job_upload_parts where created_at < now() - interval '7 days'`);
 }
 
 /** Keeps the fields the pipeline reads, for pages on the job's own domain. */
@@ -151,7 +178,13 @@ export async function createJob(input: CreateJobInput) {
 
   if (uploaded) {
     await ensureUploadTable();
-    await query(`insert into axo_job_uploads (job_id, pages) values ($1,$2)`, [id, JSON.stringify(uploaded)]);
+    try { await saveUpload(id, uploaded); }
+    catch (e) {
+      // Leave no half-saved upload or job with no work behind.
+      await query(`delete from axo_job_upload_parts where job_id = $1`, [id]).catch(() => {});
+      await query(`delete from axo_jobs where id = $1`, [id]).catch(() => {});
+      throw new Error(`Could not save the ${uploaded.length} uploaded pages: ${e instanceof Error ? e.message : 'database error'}`);
+    }
   }
   await event(id, 'job.created', { domain, startUrl, maxPages, competitors, personas, uploadedPages: uploaded?.length ?? 0 });
   // Runs someone is waiting on go ahead of scheduled refreshes (BullMQ: lower number runs first).
