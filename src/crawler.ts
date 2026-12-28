@@ -153,7 +153,8 @@ function scoreAeo(html: string, url: string): {
     signals.push('decision_language');
   if (/<h[1-6]/i.test(html)) signals.push('heading_structure');
 
-  const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  // <[^<>]*> runs in linear time; <[^>]+> took seconds on text with many '<' and no '>'. Same pattern as the app's scorer.
+  const text = html.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   const wordCount = text.split(' ').filter(Boolean).length;
   const excerpt = text.substring(0, 300);
   const score = Math.min(
@@ -340,6 +341,12 @@ async function bfsDiscover(
  * Turns one page of HTML into a scored page, or null for a bot wall or block page.
  * Shared by the live crawl and the archive fallback, so both score pages the same way.
  */
+/**
+ * A standalone copy of a string. V8 keeps a whole source string alive behind any substring cut from it, so each kept
+ * page's 300-character excerpt held its full HTML (about 270 KB a page): large crawls ran the worker out of memory.
+ */
+const own = (s: string) => JSON.parse(JSON.stringify(s)) as string;
+
 export function pageFromHtml(url: string, html: string, statusCode: number, contentType: string): CrawledPage | null {
   const ct = contentType;
   const $ = cheerio.load(html);
@@ -352,9 +359,9 @@ export function pageFromHtml(url: string, html: string, statusCode: number, cont
   const ci = commercialIntentScore(url);
   const aiRel = score >= 6 ? 3 : score >= 4 ? 2 : 1;
   return {
-    url, title, statusCode,
+    url: own(url), title: own(title), statusCode,
     contentType: ct.split(';')[0].trim(),
-    wordCount, aeoSignal: score, signals, excerpt, contentHash, changed: true, type, text,
+    wordCount, aeoSignal: score, signals, excerpt: own(excerpt), contentHash, changed: true, type, text: own(text),
     classification: {
       priority, action: score >= 7 ? 'optimize' : 'build', type,
       trustSignal: score >= 7 ? 1 : 0, commercialIntent: ci, aiRelevance: aiRel,
