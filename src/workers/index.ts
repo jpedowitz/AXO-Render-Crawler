@@ -8,7 +8,7 @@ import { blendScores, deterministicScore } from '../scorer.js';
 import { buildReport, deriveStageScores } from '../report.js';
 import { simulateCitationReadiness } from '../citation.js';
 import { maybeStorePageEmbeddings } from '../embeddings.js';
-import { event, updateJob, updateProgress, touchJob, ensureUploadTable } from '../api/jobService.js';
+import { event, updateJob, updateProgress, touchJob, ensureUploadTable, loadUpload, pruneUploads } from '../api/jobService.js';
 import {
   buildQuerySpecs,
   customQuerySpecs,
@@ -325,13 +325,14 @@ async function runDiagnostic(jobId: string) {
 
   // A crawl uploaded with the job (made outside a firewall that blocks the engine) replaces the crawl.
   await ensureUploadTable();
-  const upload = await one<{ pages: CrawledPage[] }>('select pages from axo_job_uploads where job_id = $1', [jobId]);
+  const uploadPages = await loadUpload<CrawledPage>(jobId);
+  const upload = uploadPages ? { pages: uploadPages } : null;
   if (upload) {
     console.log(`[worker] ${job.domain}: using an uploaded crawl of ${upload.pages.length} pages`);
     await event(jobId, 'crawl.uploaded', { pages: upload.pages.length });
   }
   // Kept a week so a retried job still has its file, then removed.
-  await query(`delete from axo_job_uploads where created_at < now() - interval '7 days'`);
+  await pruneUploads();
 
   // AI crawler access from robots.txt, read alongside the crawl.
   const aiAccessCheck = checkAiAccess(job.domain).catch(() => null);
