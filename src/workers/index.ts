@@ -315,6 +315,8 @@ async function persistPresence(
 // ── Main diagnostic pipeline ──────────────────────────────────────────
 
 async function runDiagnostic(jobId: string) {
+  // Marked running first, so a job that stops during setup no longer reads "queued".
+  await updateJob(jobId, { status: 'running', stage: 'starting' });
   await ensurePresenceSchema(); // create presence tables on first run (idempotent)
 
   const job = await one<any>('select * from axo_jobs where id = $1', [jobId]);
@@ -827,25 +829,40 @@ async function sweepStaleJobs() {
 setInterval(sweepStaleJobs, STALE_CHECK_INTERVAL_MS);
 sweepStaleJobs();
 
-// A job is saved in Postgres and then added to the Redis queue. If the queue entry is lost (Redis
-// restarted, or a deploy landed between the two steps), the job reads "queued" forever and the
-// one-run-per-domain rule joins every retry to it. Put such jobs back in the queue. A job the queue
-// still holds (waiting, active or finished) is left alone, so this is safe to repeat.
+// A job is saved in Postgres and then added to the Redis queue. Jobs can read "queued" in Postgres
+// forever while the one-run-per-domain rule joins every retry to them:
+// - the queue entry was lost (Redis restarted, or a deploy landed between the two steps): add it again;
+// - the queue gave up on it before it started (the worker restarted twice as it picked the job up,
+//   usually out of memory): record the failure, so the app shows why and retries once.
+// Every check logs what the queue holds, so a stuck queue can be read from the worker log.
 const REQUEUE_INTERVAL_MS = Number(process.env.AXO_REQUEUE_INTERVAL_MS || 5 * 60 * 1000);
 
 async function requeueLostJobs() {
   try {
+    const counts = await diagnosticQueue.getJobCounts('waiting', 'prioritized', 'active', 'delayed', 'paused', 'failed', 'completed');
+    const paused = await diagnosticQueue.isPaused();
     const queued = await query<{ id: string; domain: string; metadata: Record<string, unknown> | null }>(
       `select id, domain, metadata from axo_jobs
         where status = 'queued' and created_at > now() - interval '24 hours'
         order by created_at`
     );
+    const states: Record<string, number> = {};
     for (const job of queued) {
-      if (await diagnosticQueue.getJob(job.id)) continue;
-      await diagnosticQueue.add('run-diagnostic', { jobId: job.id }, { jobId: job.id, priority: jobPriority(job.metadata ?? undefined) });
-      console.warn(`[requeue] Put a lost job back in the queue: ${job.id} (${job.domain})`);
-      await event(job.id, 'job.requeued', {}).catch(() => undefined);
+      const existing = await diagnosticQueue.getJob(job.id);
+      const state = existing ? await existing.getState() : 'missing';
+      states[state] = (states[state] ?? 0) + 1;
+      if (state === 'missing' || state === 'unknown') {
+        await diagnosticQueue.add('run-diagnostic', { jobId: job.id }, { jobId: job.id, priority: jobPriority(job.metadata ?? undefined) });
+        console.warn(`[requeue] Put a lost job back in the queue: ${job.id} (${job.domain})`);
+        await event(job.id, 'job.requeued', {}).catch(() => undefined);
+      } else if (state === 'failed' || state === 'completed') {
+        const reason = existing?.failedReason || `the queue marked it ${state}`;
+        await updateJob(job.id, { status: 'failed', stage: 'failed', error: `Stopped before it started: ${reason}`, completedAt: new Date() });
+        console.warn(`[requeue] Job the queue gave up on before it started, now failed: ${job.id} (${job.domain}): ${reason}`);
+        await event(job.id, 'job.failed', { error: reason, beforeStart: true }).catch(() => undefined);
+      }
     }
+    console.log(`[queue] ${JSON.stringify(counts)}${paused ? ' PAUSED' : ''}; jobs reading queued: ${queued.length} ${JSON.stringify(states)}`);
   } catch (err: any) {
     console.warn(`[requeue] check failed: ${err?.message}`);
   }
