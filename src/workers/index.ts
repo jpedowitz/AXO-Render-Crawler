@@ -9,7 +9,7 @@ import { buildReport, deriveStageScores } from '../report.js';
 import { simulateCitationReadiness } from '../citation.js';
 import { maybeStorePageEmbeddings } from '../embeddings.js';
 import { buildPageIndex, checkGaps, measureBreadth, siteTopics } from '../breadth.js';
-import { event, updateJob, updateProgress, touchJob, ensureUploadTable, loadUpload, pruneUploads } from '../api/jobService.js';
+import { event, updateJob, updateProgress, touchJob, ensureUploadTable, loadUpload, pruneUploads, jobPriority } from '../api/jobService.js';
 import {
   buildQuerySpecs,
   customQuerySpecs,
@@ -826,3 +826,30 @@ async function sweepStaleJobs() {
 
 setInterval(sweepStaleJobs, STALE_CHECK_INTERVAL_MS);
 sweepStaleJobs();
+
+// A job is saved in Postgres and then added to the Redis queue. If the queue entry is lost (Redis
+// restarted, or a deploy landed between the two steps), the job reads "queued" forever and the
+// one-run-per-domain rule joins every retry to it. Put such jobs back in the queue. A job the queue
+// still holds (waiting, active or finished) is left alone, so this is safe to repeat.
+const REQUEUE_INTERVAL_MS = Number(process.env.AXO_REQUEUE_INTERVAL_MS || 5 * 60 * 1000);
+
+async function requeueLostJobs() {
+  try {
+    const queued = await query<{ id: string; domain: string; metadata: Record<string, unknown> | null }>(
+      `select id, domain, metadata from axo_jobs
+        where status = 'queued' and created_at > now() - interval '24 hours'
+        order by created_at`
+    );
+    for (const job of queued) {
+      if (await diagnosticQueue.getJob(job.id)) continue;
+      await diagnosticQueue.add('run-diagnostic', { jobId: job.id }, { jobId: job.id, priority: jobPriority(job.metadata ?? undefined) });
+      console.warn(`[requeue] Put a lost job back in the queue: ${job.id} (${job.domain})`);
+      await event(job.id, 'job.requeued', {}).catch(() => undefined);
+    }
+  } catch (err: any) {
+    console.warn(`[requeue] check failed: ${err?.message}`);
+  }
+}
+
+setInterval(requeueLostJobs, REQUEUE_INTERVAL_MS);
+requeueLostJobs();
