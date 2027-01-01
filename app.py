@@ -1265,6 +1265,9 @@ app.add_middleware(
 _original_routes = routes[:]
 
 async def _diagnostic(request):
+    if os.getenv("AZURE_AXO_DIAGNOSTIC") == "1":
+        from starlette.responses import RedirectResponse
+        return RedirectResponse("https://axo.pedowitzgroup.com/diagnostic")
     from starlette.responses import HTMLResponse
     html_path = Path(os.getenv("DIAGNOSTIC_HTML_PATH", "AXO_Diagnostic_n8n.html"))
     if not html_path.exists():
